@@ -22,15 +22,21 @@
 /// shortcut: new names must fit 8.3 (no LFN entries written); long names
 /// are read, as ASCII ('?' for the rest). Add the LFN writer and UTF-8 when a
 /// user needs them.
-/// shortcut: no clock: entries get 1980-01-01 00:00. Take a hal RTC when an
-/// app has one.
+/// Timestamps come from Clock: any type with `now() -> hal::date_time`, such
+/// as a hal::real_time_clock. Without one (fat::no_clock) they are
+/// 1980-01-01 00:00.
+/// @code
+/// fat::volume<sd_card, rtc> v{};                         // stamped from rtc::now()
+/// @endcode
 /// shortcut: one sector at a time through the window; multi-block transfers
 /// for big reads and writes when speed matters.
 #include <hal/block.hpp>
 #include <hal/error.hpp>
+#include <hal/rtc.hpp>
 #include <hal/time.hpp>
 
 #include <algorithm>
+#include <concepts>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -87,6 +93,7 @@ struct entry {
   std::uint8_t          attributes = 0;
   std::uint32_t         size       = 0;
   std::uint32_t         cluster    = 0; ///< First cluster; 0 when empty.
+  hal::date_time        modified{};     ///< Last write, to 2 s.
 
   [[nodiscard]] auto name() const -> std::string_view { return {buf.data(), len}; }
   [[nodiscard]] auto is_dir() const -> bool { return (attributes & attr::directory) != 0; }
@@ -96,7 +103,25 @@ namespace detail {
 inline constexpr std::size_t   sector    = hal::block_size;
 inline constexpr std::uint32_t eoc       = 0xFFFF'FFFFU; // end of chain, internally
 inline constexpr std::uint32_t no_sector = 0xFFFF'FFFFU;
-inline constexpr std::uint16_t date_1980 = 0x0021;       // 1980-01-01
+
+/// FAT date (bits: year since 1980, month, day) and time (hour, minute,
+/// second / 2); years outside 1980..2107 are clamped.
+constexpr auto fat_date(hal::date_time const &t) -> std::uint16_t {
+  auto const y = std::clamp<unsigned>(t.year, 1980, 2107) - 1980U;
+  return static_cast<std::uint16_t>(y << 9U | (t.month & 0xFU) << 5U | (t.day & 0x1FU));
+}
+constexpr auto fat_time(hal::date_time const &t) -> std::uint16_t {
+  return static_cast<std::uint16_t>((t.hour & 0x1FU) << 11U | (t.minute & 0x3FU) << 5U |
+                                    (t.second / 2U & 0x1FU));
+}
+constexpr auto from_fat(std::uint16_t date, std::uint16_t time) -> hal::date_time {
+  return {.year   = static_cast<std::uint16_t>(1980U + (date >> 9U)),
+          .month  = static_cast<std::uint8_t>(date >> 5U & 0xFU),
+          .day    = static_cast<std::uint8_t>(date & 0x1FU),
+          .hour   = static_cast<std::uint8_t>(time >> 11U),
+          .minute = static_cast<std::uint8_t>(time >> 5U & 0x3FU),
+          .second = static_cast<std::uint8_t>((time & 0x1FU) * 2U)};
+}
 
 constexpr auto ld16(std::byte const *p) -> std::uint16_t {
   return static_cast<std::uint16_t>(std::to_integer<unsigned>(p[0]) |
@@ -195,20 +220,34 @@ constexpr auto split(std::string_view p) -> std::pair<std::string_view, std::str
 }
 } // namespace detail
 
-template <hal::block_device Dev>
+/// No clock: every timestamp is 1980-01-01 00:00.
+struct no_clock {
+  static constexpr auto now() -> hal::date_time { return {.year = 1980}; }
+};
+
+/// A time source for timestamps: `now()` gives the calendar time.
+template <typename T>
+concept clock_source = requires(T const &c) {
+  { c.now() } -> std::same_as<hal::date_time>;
+};
+
+template <typename Vol>
 class file;
-template <hal::block_device Dev>
+template <typename Vol>
 class dir_reader;
 
 /// A mounted FAT volume on Dev.
 /// @tparam Dev the block device (hal::block_device).
-template <hal::block_device Dev>
+/// @tparam Clock where timestamps come from (fat::clock_source).
+template <hal::block_device Dev, clock_source Clock = no_clock>
 class volume {
 public:
   /// @param d the device.
+  /// @param c the clock.
   /// @param t timeout for each block transfer.
-  explicit volume(Dev d = Dev{}, hal::milliseconds t = 1000U * mp_units::si::unit_symbols::ms)
-    : dev{std::move(d)}, timeout{t} {}
+  explicit volume(Dev d = Dev{}, Clock c = Clock{},
+                  hal::milliseconds t = 1000U * mp_units::si::unit_symbols::ms)
+    : dev{std::move(d)}, clock{std::move(c)}, timeout{t} {}
 
   volume(volume const &)                     = delete;
   auto operator=(volume const &) -> volume & = delete;
@@ -289,7 +328,7 @@ public:
   }
 
   /// Opens a file. mode::write and mode::append create it if missing.
-  auto open(std::string_view path, mode m) -> result<file<Dev>> {
+  auto open(std::string_view path, mode m) -> result<file<volume>> {
     auto f = find(path);
     if (not f && f.error() == Error::not_found && (m == mode::write || m == mode::append)) {
       auto [parent, leaf] = detail::split(path);
@@ -304,7 +343,7 @@ public:
     if (f->root || f->e.is_dir()) {
       return std::unexpected(Error::is_dir);
     }
-    file<Dev> out{*this, f->lba, f->off, f->e.cluster, f->e.size, m != mode::read};
+    file<volume> out{*this, f->lba, f->off, f->e.cluster, f->e.size, m != mode::read};
     if (m == mode::write && f->e.cluster != 0) {
       if (auto r = free_chain(f->e.cluster); not r) {
         return std::unexpected(r.error());
@@ -323,7 +362,7 @@ public:
   }
 
   /// Lists a directory.
-  auto open_dir(std::string_view path) -> result<dir_reader<Dev>> {
+  auto open_dir(std::string_view path) -> result<dir_reader<volume>> {
     auto f = find(path);
     if (not f) {
       return std::unexpected(f.error());
@@ -331,7 +370,7 @@ public:
     if (not f->root && not f->e.is_dir()) {
       return std::unexpected(Error::not_dir);
     }
-    return dir_reader<Dev>{*this, f->root ? root_start() : dir_of(f->e.cluster)};
+    return dir_reader<volume>{*this, f->root ? root_start() : dir_of(f->e.cluster)};
   }
 
   /// The entry at path (not the root).
@@ -386,7 +425,7 @@ public:
       return std::unexpected(Error::invalid_name);
     }
     if (f->e.is_dir()) {
-      dir_reader<Dev> d{*this, dir_of(f->e.cluster)};
+      dir_reader<volume> d{*this, dir_of(f->e.cluster)};
       auto            n = d.next();
       if (not n) {
         return std::unexpected(n.error());
@@ -466,8 +505,8 @@ public:
   [[nodiscard]] auto cluster_bytes() const -> std::uint32_t { return spc * std::uint32_t{detail::sector}; }
 
 private:
-  friend class file<Dev>;
-  friend class dir_reader<Dev>;
+  friend class file<volume>;
+  friend class dir_reader<volume>;
 
   // Where a found entry sits: its 8.3 entry, and the first of its LFN entries.
   struct found {
@@ -770,6 +809,7 @@ private:
       f.e.attributes = a;
       f.e.size       = detail::ld32(e + 28);
       f.e.cluster    = std::uint32_t{detail::ld16(e + 20)} << 16U | detail::ld16(e + 26);
+      f.e.modified   = detail::from_fat(detail::ld16(e + 24), detail::ld16(e + 22));
       if (bits != 32) {
         f.e.cluster &= 0xFFFFU;
       }
@@ -860,17 +900,23 @@ private:
     return cur;
   }
 
-  static void write_sfn(std::byte *e, std::array<char, 11> const &name, std::uint8_t a,
-                        std::uint32_t clus, std::uint32_t size) {
+  void write_sfn(std::byte *e, std::array<char, 11> const &name, std::uint8_t a,
+                 std::uint32_t clus, std::uint32_t size) const {
+    auto const now  = clock.now();
+    auto const date = detail::fat_date(now);
+    auto const time = detail::fat_time(now);
     std::fill_n(e, 32, std::byte{0});
     for (std::size_t i = 0; i < 11; ++i) {
       e[i] = std::byte(static_cast<unsigned char>(name[i]));
     }
     e[11] = std::byte{a};
-    detail::st16(e + 16, detail::date_1980); // created
-    detail::st16(e + 18, detail::date_1980); // accessed
+    e[13] = std::byte((now.second & 1U) * 100U); // created, 10 ms units past time
+    detail::st16(e + 14, time);                  // created
+    detail::st16(e + 16, date);
+    detail::st16(e + 18, date); // accessed
     detail::st16(e + 20, clus >> 16U);
-    detail::st16(e + 24, detail::date_1980); // written
+    detail::st16(e + 22, time); // written
+    detail::st16(e + 24, date);
     detail::st16(e + 26, clus & 0xFFFFU);
     detail::st32(e + 28, size);
   }
@@ -958,6 +1004,7 @@ private:
   }
 
   [[no_unique_address]] Dev               dev;
+  [[no_unique_address]] Clock             clock;
   hal::milliseconds                       timeout;
   alignas(4) std::array<std::byte, detail::sector> win{};
   std::uint32_t win_lba      = detail::no_sector;
@@ -979,7 +1026,7 @@ private:
 
 /// An open file. Its size goes into the directory entry on sync() or
 /// close(); the volume must outlive it.
-template <hal::block_device Dev>
+template <typename Vol>
 class file {
 public:
   /// Up to out.size() bytes from the position; fewer at the end.
@@ -1058,6 +1105,11 @@ public:
       detail::st16(e + 20, first >> 16U);
       detail::st16(e + 26, first & 0xFFFFU);
       detail::st32(e + 28, size_);
+      auto const now  = v->clock.now();
+      auto const date = detail::fat_date(now);
+      detail::st16(e + 18, date); // accessed
+      detail::st16(e + 22, detail::fat_time(now)); // written
+      detail::st16(e + 24, date);
       e[11] |= std::byte{attr::archive};
       v->dirty = true;
       dirty    = false;
@@ -1068,9 +1120,9 @@ public:
   auto close() -> result<> { return sync(); }
 
 private:
-  friend class volume<Dev>;
+  friend Vol;
 
-  file(volume<Dev> &vol, std::uint32_t lba, std::uint16_t off, std::uint32_t clus,
+  file(Vol &vol, std::uint32_t lba, std::uint16_t off, std::uint32_t clus,
        std::uint32_t sz, bool w)
     : v{&vol}, entry_lba{lba}, entry_off{off}, first{clus}, size_{sz}, writable{w} {}
 
@@ -1113,7 +1165,7 @@ private:
     return v->cluster_lba(cache_clus) + (pos % cb) / detail::sector;
   }
 
-  volume<Dev>  *v;
+  Vol          *v;
   std::uint32_t entry_lba;
   std::uint16_t entry_off;
   std::uint32_t first;
@@ -1126,7 +1178,7 @@ private:
 };
 
 /// The entries of a directory, without "." and "..".
-template <hal::block_device Dev>
+template <typename Vol>
 class dir_reader {
 public:
   /// The next entry, or nullopt at the end.
@@ -1147,10 +1199,10 @@ public:
   }
 
 private:
-  friend class volume<Dev>;
-  dir_reader(volume<Dev> &vol, std::uint32_t d) : v{&vol}, dir{d} {}
+  friend Vol;
+  dir_reader(Vol &vol, std::uint32_t d) : v{&vol}, dir{d} {}
 
-  volume<Dev>  *v;
+  Vol          *v;
   std::uint32_t dir;
   std::uint32_t idx = 0;
 };

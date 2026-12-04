@@ -1,123 +1,16 @@
 // Host tests of fat/: format, files, directories, remount, FAT12 packing,
 // long names read, corrupt volumes. The disk is a sparse RAM block device:
 // blocks never written read as zeros, so a >512 MiB FAT32 volume is cheap.
-#include <fat/fat.hpp>
+#include "fat_util.hpp"
 
 #include <boost/ut.hpp>
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
-namespace fat = erworks::fat;
-namespace hal = erworks::hal;
-
 namespace {
-using block = std::array<std::byte, hal::block_size>;
-
-struct disk {
-  std::unordered_map<std::uint32_t, block> blocks;
-  std::uint32_t                            count;
-  std::uint32_t                            writes = 0;
-};
-
-struct ram {
-  std::shared_ptr<disk> d;
-
-  [[nodiscard]] auto init(hal::milliseconds) const -> hal::result<> { return {}; }
-  [[nodiscard]] auto block_count() const -> std::uint32_t { return d->count; }
-  [[nodiscard]] auto read(std::uint32_t lba, std::span<std::byte> out, hal::milliseconds) const
-    -> hal::result<> {
-    for (std::size_t i = 0; i < out.size() / hal::block_size; ++i) {
-      auto const it = d->blocks.find(lba + static_cast<std::uint32_t>(i));
-      auto      *o  = out.data() + i * hal::block_size;
-      if (it == d->blocks.end()) {
-        std::fill_n(o, hal::block_size, std::byte{0});
-      } else {
-        std::ranges::copy(it->second, o);
-      }
-    }
-    return {};
-  }
-  [[nodiscard]] auto write(std::uint32_t lba, std::span<std::byte const> in,
-                           hal::milliseconds) const -> hal::result<> {
-    if (lba + in.size() / hal::block_size > d->count) {
-      return std::unexpected(hal::Error::bus);
-    }
-    for (std::size_t i = 0; i < in.size() / hal::block_size; ++i) {
-      block b{};
-      std::copy_n(in.data() + i * hal::block_size, hal::block_size, b.begin());
-      d->blocks[lba + static_cast<std::uint32_t>(i)] = b;
-      ++d->writes;
-    }
-    return {};
-  }
-  // Test access to a byte.
-  [[nodiscard]] auto at(std::uint32_t lba, std::size_t off) const -> std::byte & {
-    return d->blocks[lba][off];
-  }
-};
-static_assert(hal::block_device<ram>);
-
-auto make(std::uint32_t blocks) -> ram { return ram{std::make_shared<disk>(disk{{}, blocks})}; }
-
-auto pattern(std::size_t n, unsigned seed = 1) -> std::vector<std::byte> {
-  std::vector<std::byte> v(n);
-  std::uint32_t          x = seed;
-  for (auto &b : v) {
-    x = x * 1'103'515'245U + 12'345U;
-    b = std::byte(x >> 24U);
-  }
-  return v;
-}
-
-auto read_all(fat::volume<ram> &v, std::string_view path) -> std::vector<std::byte> {
-  auto f = v.open(path, fat::mode::read);
-  if (not f) {
-    return {};
-  }
-  std::vector<std::byte> out(f->size());
-  auto                   n = f->read(out);
-  out.resize(n ? *n : 0);
-  return out;
-}
-
-auto write_all(fat::volume<ram> &v, std::string_view path, std::span<std::byte const> data,
-               fat::mode m = fat::mode::write) -> fat::result<> {
-  auto f = v.open(path, m);
-  if (not f) {
-    return std::unexpected(f.error());
-  }
-  if (auto r = f->write(data); not r) {
-    return std::unexpected(r.error());
-  }
-  return f->close();
-}
-
-auto names(fat::volume<ram> &v, std::string_view path) -> std::vector<std::string> {
-  std::vector<std::string> out;
-  auto                     d = v.open_dir(path);
-  if (not d) {
-    return out;
-  }
-  for (auto e = d->next(); e && *e; e = d->next()) {
-    out.emplace_back((**e).name());
-  }
-  return out;
-}
-
-auto st16(ram const &r, std::uint32_t lba, std::size_t off, std::uint32_t v) {
-  r.at(lba, off)     = std::byte(v & 0xFFU);
-  r.at(lba, off + 1) = std::byte(v >> 8U);
-}
-
-constexpr std::uint32_t mib = 2048; // blocks
-constexpr std::uint32_t part = 2048; // where format puts the volume
-
 static_assert(fat::detail::to_83("readme.txt") ==
               std::array<char, 11>{'R', 'E', 'A', 'D', 'M', 'E', ' ', ' ', 'T', 'X', 'T'});
 static_assert(not fat::detail::to_83("toolongname.txt"));
@@ -125,6 +18,19 @@ static_assert(not fat::detail::to_83("a.b.c"));
 static_assert(not fat::detail::to_83("a.text"));
 static_assert(not fat::detail::to_83(".x"));
 static_assert(not fat::detail::to_83("a b"));
+
+// FAT dates and times: 2026-12-04 13:37:58.
+static_assert(fat::detail::fat_date({2026, 12, 4, 13, 37, 58}) == 0x5D84);
+static_assert(fat::detail::fat_time({2026, 12, 4, 13, 37, 58}) == 0x6CBD);
+static_assert(fat::detail::from_fat(0x5D84, 0x6CBD) == hal::date_time{2026, 12, 4, 13, 37, 58});
+static_assert(fat::detail::fat_date({2200, 1, 1}) >> 9U == 127); // clamped to 2107
+static_assert(fat::detail::fat_date({1970, 1, 1}) >> 9U == 0);   // and to 1980
+
+struct test_clock {
+  static inline hal::date_time t{};
+  [[nodiscard]] auto now() const -> hal::date_time { return t; }
+};
+static_assert(fat::clock_source<test_clock> && fat::clock_source<fat::no_clock>);
 } // namespace
 
 auto main() -> int {
@@ -364,6 +270,40 @@ auto main() -> int {
     expect(w.remove("/Long file name.txt").has_value());
     expect(d.at(root_lba, 0) == std::byte{0xE5} and d.at(root_lba, 32) == std::byte{0xE5} and
            d.at(root_lba, 64) == std::byte{0xE5});
+  };
+
+  "timestamps from the clock"_test = [] {
+    auto const d = make(16 * mib);
+    expect(fat::format(d).has_value());
+    test_clock::t = {2026, 12, 4, 13, 37, 59};
+    fat::volume<ram, test_clock> v{d};
+    expect(v.mount().has_value());
+    expect(write_all(v, "a.txt", pattern(10)).has_value());
+    expect(v.mkdir("dir").has_value());
+    auto const made = hal::date_time{2026, 12, 4, 13, 37, 58}; // 2 s steps
+    expect(v.stat("a.txt")->modified == made);
+    expect(v.stat("dir")->modified == made);
+    test_clock::t = {2027, 1, 2, 3, 4, 6};
+    {
+      auto f = v.open("a.txt", fat::mode::update);
+      expect(f.has_value());
+      expect(f->close().has_value()); // nothing written: the time stays
+    }
+    expect(v.stat("a.txt")->modified == made);
+    expect(write_all(v, "a.txt", pattern(5), fat::mode::append).has_value());
+    expect(v.stat("a.txt")->modified == test_clock::t);
+    // The creation time stays: bytes 14..17 of the entry, odd second in byte 13.
+    auto const fat_sz   = std::to_integer<std::uint32_t>(d.at(part, 22)) |
+                        std::to_integer<std::uint32_t>(d.at(part, 23)) << 8U;
+    auto const root_lba = part + 1 + 2 * fat_sz;
+    expect(d.at(root_lba, 13) == std::byte{100});
+    expect(fat::detail::from_fat(fat::detail::ld16(&d.at(root_lba, 16)),
+                                 fat::detail::ld16(&d.at(root_lba, 14))) == made);
+    // Without a clock: 1980-01-01.
+    fat::volume<ram> w{d};
+    expect(w.mount().has_value());
+    expect(write_all(w, "b.txt", pattern(1)).has_value());
+    expect(w.stat("b.txt")->modified == hal::date_time{1980, 1, 1});
   };
 
   "corrupt volumes fail cleanly"_test = [] {
