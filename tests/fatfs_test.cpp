@@ -1,7 +1,7 @@
-// Host tests of fat/: format, files, directories, remount, FAT12 packing,
+// Host tests of fatfs/: format, files, directories, remount, FAT12 packing,
 // long names read, corrupt volumes. The disk is a sparse RAM block device:
 // blocks never written read as zeros, so a >512 MiB FAT32 volume is cheap.
-#include "fat_util.hpp"
+#include "fatfs_util.hpp"
 
 #include <boost/ut.hpp>
 
@@ -11,26 +11,26 @@
 #include <vector>
 
 namespace {
-static_assert(fat::detail::to_83("readme.txt") ==
+static_assert(fatfs::detail::to_83("readme.txt") ==
               std::array<char, 11>{'R', 'E', 'A', 'D', 'M', 'E', ' ', ' ', 'T', 'X', 'T'});
-static_assert(not fat::detail::to_83("toolongname.txt"));
-static_assert(not fat::detail::to_83("a.b.c"));
-static_assert(not fat::detail::to_83("a.text"));
-static_assert(not fat::detail::to_83(".x"));
-static_assert(not fat::detail::to_83("a b"));
+static_assert(not fatfs::detail::to_83("toolongname.txt"));
+static_assert(not fatfs::detail::to_83("a.b.c"));
+static_assert(not fatfs::detail::to_83("a.text"));
+static_assert(not fatfs::detail::to_83(".x"));
+static_assert(not fatfs::detail::to_83("a b"));
 
 // FAT dates and times: 2026-12-04 13:37:58.
-static_assert(fat::detail::fat_date({2026, 12, 4, 13, 37, 58}) == 0x5D84);
-static_assert(fat::detail::fat_time({2026, 12, 4, 13, 37, 58}) == 0x6CBD);
-static_assert(fat::detail::from_fat(0x5D84, 0x6CBD) == hal::date_time{2026, 12, 4, 13, 37, 58});
-static_assert(fat::detail::fat_date({2200, 1, 1}) >> 9U == 127); // clamped to 2107
-static_assert(fat::detail::fat_date({1970, 1, 1}) >> 9U == 0);   // and to 1980
+static_assert(fatfs::detail::fat_date({2026, 12, 4, 13, 37, 58}) == 0x5D84);
+static_assert(fatfs::detail::fat_time({2026, 12, 4, 13, 37, 58}) == 0x6CBD);
+static_assert(fatfs::detail::from_fat(0x5D84, 0x6CBD) == hal::date_time{2026, 12, 4, 13, 37, 58});
+static_assert(fatfs::detail::fat_date({2200, 1, 1}) >> 9U == 127); // clamped to 2107
+static_assert(fatfs::detail::fat_date({1970, 1, 1}) >> 9U == 0);   // and to 1980
 
 struct test_clock {
   static inline hal::date_time t{};
   [[nodiscard]] auto now() const -> hal::date_time { return t; }
 };
-static_assert(fat::clock_source<test_clock> && fat::clock_source<fat::no_clock>);
+static_assert(fatfs::clock_source<test_clock> && fatfs::clock_source<fatfs::no_clock>);
 } // namespace
 
 auto main() -> int {
@@ -39,15 +39,15 @@ auto main() -> int {
 
   "format FAT16, write, read, seek, remount"_test = [] {
     auto const d = make(16 * mib);
-    expect(fat::format(d).has_value());
+    expect(fatfs::format(d).has_value());
     {
-      fat::volume<ram> v{d};
+      fatfs::volume<ram> v{d};
       expect(v.mount().has_value());
       expect(v.type() == 16U);
       auto const data = pattern(3000);
       expect(write_all(v, "/a.txt", data).has_value());
       expect(read_all(v, "A.TXT") == data);
-      auto f = v.open("a.txt", fat::mode::read);
+      auto f = v.open("a.txt", fatfs::mode::read);
       expect(f.has_value() and f->size() == 3000U);
       expect(f->seek(1500).has_value());
       std::array<std::byte, 700> part_buf{};
@@ -59,7 +59,7 @@ auto main() -> int {
       expect(n.has_value() and *n == 0U);
       expect(not f->write(part_buf).has_value()); // opened for reading
     }
-    fat::volume<ram> v{d};
+    fatfs::volume<ram> v{d};
     expect(v.mount().has_value());
     expect(read_all(v, "/A.TXT") == pattern(3000));
     expect(names(v, "/") == std::vector<std::string>{"A.TXT"});
@@ -67,18 +67,18 @@ auto main() -> int {
 
   "append, update, truncate"_test = [] {
     auto const d = make(16 * mib);
-    expect(fat::format(d).has_value());
-    fat::volume<ram> v{d};
+    expect(fatfs::format(d).has_value());
+    fatfs::volume<ram> v{d};
     expect(v.mount().has_value());
     auto const a = pattern(1000, 1);
     auto const b = pattern(2000, 2);
-    expect(write_all(v, "f.bin", a, fat::mode::append).has_value()); // creates
-    expect(write_all(v, "f.bin", b, fat::mode::append).has_value());
+    expect(write_all(v, "f.bin", a, fatfs::mode::append).has_value()); // creates
+    expect(write_all(v, "f.bin", b, fatfs::mode::append).has_value());
     auto ab = a;
     ab.insert(ab.end(), b.begin(), b.end());
     expect(read_all(v, "f.bin") == ab);
     {
-      auto f = v.open("f.bin", fat::mode::update);
+      auto f = v.open("f.bin", fatfs::mode::update);
       expect(f.has_value());
       auto const p = pattern(10, 3);
       expect(f->seek(995).has_value() and f->write(p).has_value() and f->close().has_value());
@@ -87,49 +87,49 @@ auto main() -> int {
     expect(read_all(v, "f.bin") == ab);
     expect(write_all(v, "f.bin", pattern(10, 4)).has_value()); // write cuts it
     expect(read_all(v, "f.bin") == pattern(10, 4));
-    expect(v.open("nope.bin", fat::mode::read).error() == fat::Error::not_found);
-    expect(v.open("nope.bin", fat::mode::update).error() == fat::Error::not_found);
+    expect(v.open("nope.bin", fatfs::mode::read).error() == fatfs::Error::not_found);
+    expect(v.open("nope.bin", fatfs::mode::update).error() == fatfs::Error::not_found);
   };
 
   "directories"_test = [] {
     auto const d = make(16 * mib);
-    expect(fat::format(d).has_value());
-    fat::volume<ram> v{d};
+    expect(fatfs::format(d).has_value());
+    fatfs::volume<ram> v{d};
     expect(v.mount().has_value());
     expect(v.mkdir("/logs").has_value());
-    expect(v.mkdir("/logs").error() == fat::Error::exists);
+    expect(v.mkdir("/logs").error() == fatfs::Error::exists);
     expect(v.mkdir("/logs/old").has_value());
     expect(write_all(v, "/logs/old/x.bin", pattern(5000)).has_value());
     expect(write_all(v, "/logs/y.bin", pattern(10)).has_value());
     expect(names(v, "/LOGS") == std::vector<std::string>{"OLD", "Y.BIN"});
     expect(read_all(v, "/logs/old/x.bin") == pattern(5000));
     expect(v.stat("/logs").has_value() and v.stat("/logs")->is_dir());
-    expect(v.open("/logs", fat::mode::read).error() == fat::Error::is_dir);
-    expect(v.open("/logs/y.bin/z", fat::mode::read).error() == fat::Error::not_dir);
-    expect(v.open_dir("/logs/y.bin").error() == fat::Error::not_dir);
-    expect(v.remove("/logs/old").error() == fat::Error::not_empty);
+    expect(v.open("/logs", fatfs::mode::read).error() == fatfs::Error::is_dir);
+    expect(v.open("/logs/y.bin/z", fatfs::mode::read).error() == fatfs::Error::not_dir);
+    expect(v.open_dir("/logs/y.bin").error() == fatfs::Error::not_dir);
+    expect(v.remove("/logs/old").error() == fatfs::Error::not_empty);
     expect(v.remove("/logs/old/x.bin").has_value());
     expect(v.remove("/logs/old").has_value());
     expect(names(v, "/logs") == std::vector<std::string>{"Y.BIN"});
     expect(v.rename("/logs/y.bin", "z.dat").has_value());
-    expect(v.rename("/logs/z.dat", "bad name").error() == fat::Error::invalid_name);
+    expect(v.rename("/logs/z.dat", "bad name").error() == fatfs::Error::invalid_name);
     expect(names(v, "/logs") == std::vector<std::string>{"Z.DAT"});
     expect(read_all(v, "/logs/z.dat") == pattern(10));
     expect(write_all(v, "/logs/w.dat", {}).has_value());
-    expect(v.rename("/logs/w.dat", "z.dat").error() == fat::Error::exists);
-    expect(v.open("/toolongname.txt", fat::mode::write).error() == fat::Error::invalid_name);
-    expect(v.open("/nodir/a.txt", fat::mode::write).error() == fat::Error::not_found);
+    expect(v.rename("/logs/w.dat", "z.dat").error() == fatfs::Error::exists);
+    expect(v.open("/toolongname.txt", fatfs::mode::write).error() == fatfs::Error::invalid_name);
+    expect(v.open("/nodir/a.txt", fatfs::mode::write).error() == fatfs::Error::not_found);
   };
 
   "the fixed FAT16 root holds 512 entries"_test = [] {
     auto const d = make(16 * mib);
-    expect(fat::format(d).has_value());
-    fat::volume<ram> v{d};
+    expect(fatfs::format(d).has_value());
+    fatfs::volume<ram> v{d};
     expect(v.mount().has_value());
     for (int i = 0; i < 512; ++i) {
       expect(write_all(v, "F" + std::to_string(i), {}).has_value()) << i;
     }
-    expect(write_all(v, "F512", {}).error() == fat::Error::full);
+    expect(write_all(v, "F512", {}).error() == fatfs::Error::full);
     expect(v.remove("F7").has_value());
     expect(write_all(v, "G", {}).has_value()); // reuses the freed entry
     expect(names(v, "/")[7] == "G");
@@ -137,21 +137,21 @@ auto main() -> int {
 
   "fill the volume, free it, fill again"_test = [] {
     auto const d = make(5 * mib); // 8192 blocks after the MBR gap: under FAT16's 8400
-    expect(fat::format(d).error() == fat::Error::too_small);
+    expect(fatfs::format(d).error() == fatfs::Error::too_small);
     auto const e = make(8 * mib);
-    expect(fat::format(e).has_value());
-    fat::volume<ram> v{e};
+    expect(fatfs::format(e).has_value());
+    fatfs::volume<ram> v{e};
     expect(v.mount().has_value());
     auto const capacity = std::uint64_t{v.clusters()} * v.cluster_bytes();
     auto const chunk    = pattern(64 * 1024);
     std::uint64_t written = 0;
     {
-      auto f = v.open("big", fat::mode::write);
+      auto f = v.open("big", fatfs::mode::write);
       expect(f.has_value());
       for (;;) {
         auto r = f->write(chunk);
         if (not r) {
-          expect(r.error() == fat::Error::full);
+          expect(r.error() == fatfs::Error::full);
           break;
         }
         written += chunk.size();
@@ -161,7 +161,7 @@ auto main() -> int {
     }
     // All of the data area but the root's: FAT16 keeps no cluster for it.
     expect(written == capacity) << written << capacity;
-    expect(write_all(v, "more", pattern(1)).error() == fat::Error::full);
+    expect(write_all(v, "more", pattern(1)).error() == fatfs::Error::full);
     expect(v.remove("big").has_value());
     expect(write_all(v, "more", pattern(100'000)).has_value());
     expect(read_all(v, "more") == pattern(100'000));
@@ -169,8 +169,8 @@ auto main() -> int {
 
   "FAT32: a root that grows, chains across FAT sectors"_test = [] {
     auto const d = make(520 * mib); // over 512 MiB: FAT32, 4 KiB clusters
-    expect(fat::format(d).has_value());
-    fat::volume<ram> v{d};
+    expect(fatfs::format(d).has_value());
+    fatfs::volume<ram> v{d};
     expect(v.mount().has_value());
     expect(v.type() == 32U and v.cluster_bytes() == 4096U);
     // 128 entries per 4 KiB cluster: 200 files take a second root cluster.
@@ -184,7 +184,7 @@ auto main() -> int {
     expect(write_all(v, "/big.bin", big).has_value());
     expect(v.mkdir("/sub").has_value());
     expect(write_all(v, "/sub/in.bin", pattern(10)).has_value());
-    fat::volume<ram> w{d};
+    fatfs::volume<ram> w{d};
     expect(w.mount().has_value());
     expect(read_all(w, "/big.bin") == big);
     expect(read_all(w, "/sub/in.bin") == pattern(10));
@@ -212,7 +212,7 @@ auto main() -> int {
     d.at(1, 0) = std::byte{0xF0}; // FAT entries 0 and 1
     d.at(1, 1) = std::byte{0xFF};
     d.at(1, 2) = std::byte{0xFF};
-    fat::volume<ram> v{d};
+    fatfs::volume<ram> v{d};
     expect(v.mount().has_value());
     expect(v.type() == 12U);
     expect(write_all(v, "/three.bin", pattern(1500)).has_value()); // clusters 2, 3, 4
@@ -222,7 +222,7 @@ auto main() -> int {
              d.at(lba, 5) == std::byte{0x00} and d.at(lba, 6) == std::byte{0xFF} and
              d.at(lba, 7) == std::byte{0x0F});
     }
-    fat::volume<ram> w{d};
+    fatfs::volume<ram> w{d};
     expect(w.mount().has_value());
     expect(read_all(w, "three.bin") == pattern(1500));
     expect(v.remove("three.bin").has_value());
@@ -231,8 +231,8 @@ auto main() -> int {
 
   "long names are read"_test = [] {
     auto const d = make(16 * mib);
-    expect(fat::format(d).has_value());
-    fat::volume<ram> v{d};
+    expect(fatfs::format(d).has_value());
+    fatfs::volume<ram> v{d};
     expect(v.mount().has_value());
     expect(write_all(v, "LONGFI~1.TXT", pattern(20)).has_value());
     // Move the 8.3 entry to slot 2 and put "Long file name.txt" (18
@@ -243,7 +243,7 @@ auto main() -> int {
     for (std::size_t i = 0; i < 32; ++i) {
       d.at(root_lba, 64 + i) = d.at(root_lba, i);
     }
-    auto const sum = fat::detail::lfn_checksum(&d.at(root_lba, 64));
+    auto const sum = fatfs::detail::lfn_checksum(&d.at(root_lba, 64));
     std::u16string_view const name = u"Long file name.txt";
     auto const lfn = [&](std::size_t slot, unsigned ord, std::size_t from) {
       auto const base = slot * 32;
@@ -262,7 +262,7 @@ auto main() -> int {
     };
     lfn(0, 0x42, 13); // last piece first
     lfn(1, 0x01, 0);
-    fat::volume<ram> w{d};
+    fatfs::volume<ram> w{d};
     expect(w.mount().has_value());
     expect(names(w, "/") == std::vector<std::string>{"Long file name.txt"});
     expect(read_all(w, "/long FILE name.TXT") == pattern(20));
@@ -274,9 +274,9 @@ auto main() -> int {
 
   "timestamps from the clock"_test = [] {
     auto const d = make(16 * mib);
-    expect(fat::format(d).has_value());
+    expect(fatfs::format(d).has_value());
     test_clock::t = {2026, 12, 4, 13, 37, 59};
-    fat::volume<ram, test_clock> v{d};
+    fatfs::volume<ram, test_clock> v{d};
     expect(v.mount().has_value());
     expect(write_all(v, "a.txt", pattern(10)).has_value());
     expect(v.mkdir("dir").has_value());
@@ -285,22 +285,22 @@ auto main() -> int {
     expect(v.stat("dir")->modified == made);
     test_clock::t = {2027, 1, 2, 3, 4, 6};
     {
-      auto f = v.open("a.txt", fat::mode::update);
+      auto f = v.open("a.txt", fatfs::mode::update);
       expect(f.has_value());
       expect(f->close().has_value()); // nothing written: the time stays
     }
     expect(v.stat("a.txt")->modified == made);
-    expect(write_all(v, "a.txt", pattern(5), fat::mode::append).has_value());
+    expect(write_all(v, "a.txt", pattern(5), fatfs::mode::append).has_value());
     expect(v.stat("a.txt")->modified == test_clock::t);
     // The creation time stays: bytes 14..17 of the entry, odd second in byte 13.
     auto const fat_sz   = std::to_integer<std::uint32_t>(d.at(part, 22)) |
                         std::to_integer<std::uint32_t>(d.at(part, 23)) << 8U;
     auto const root_lba = part + 1 + 2 * fat_sz;
     expect(d.at(root_lba, 13) == std::byte{100});
-    expect(fat::detail::from_fat(fat::detail::ld16(&d.at(root_lba, 16)),
-                                 fat::detail::ld16(&d.at(root_lba, 14))) == made);
+    expect(fatfs::detail::from_fat(fatfs::detail::ld16(&d.at(root_lba, 16)),
+                                 fatfs::detail::ld16(&d.at(root_lba, 14))) == made);
     // Without a clock: 1980-01-01.
-    fat::volume<ram> w{d};
+    fatfs::volume<ram> w{d};
     expect(w.mount().has_value());
     expect(write_all(w, "b.txt", pattern(1)).has_value());
     expect(w.stat("b.txt")->modified == hal::date_time{1980, 1, 1});
@@ -309,19 +309,19 @@ auto main() -> int {
   "corrupt volumes fail cleanly"_test = [] {
     auto const fresh = [] {
       auto const d = make(16 * mib);
-      expect(fat::format(d).has_value());
+      expect(fatfs::format(d).has_value());
       return d;
     };
     {
       auto const d = make(16 * mib); // never formatted
-      fat::volume<ram> v{d};
-      expect(v.mount().error() == fat::Error::not_fat);
+      fatfs::volume<ram> v{d};
+      expect(v.mount().error() == fatfs::Error::not_fat);
     }
     {
       auto const d = fresh();
       st16(d, part, 11, 1024); // bytes per sector
-      fat::volume<ram> v{d};
-      expect(v.mount().error() == fat::Error::not_fat);
+      fatfs::volume<ram> v{d};
+      expect(v.mount().error() == fatfs::Error::not_fat);
     }
     {
       auto const d = fresh();
@@ -329,38 +329,38 @@ auto main() -> int {
       d.at(part, 32) = std::byte{0xFF}; // total sectors past the device
       d.at(part, 33) = std::byte{0xFF};
       d.at(part, 34) = std::byte{0xFF};
-      fat::volume<ram> v{d};
-      expect(v.mount().error() == fat::Error::corrupt);
+      fatfs::volume<ram> v{d};
+      expect(v.mount().error() == fatfs::Error::corrupt);
     }
     {
       auto const d = fresh();
       st16(d, part, 22, 1); // a FAT too small for the clusters
-      fat::volume<ram> v{d};
-      expect(v.mount().error() == fat::Error::corrupt);
+      fatfs::volume<ram> v{d};
+      expect(v.mount().error() == fatfs::Error::corrupt);
     }
     {
       auto const d = fresh();
-      fat::volume<ram> v{d};
+      fatfs::volume<ram> v{d};
       expect(v.mount().has_value());
       expect(write_all(v, "loop.bin", pattern(3000)).has_value()); // clusters 2..4
       // 4 -> 2: a loop in the chain.
       auto const fat_lba = part + 1;
       st16(d, fat_lba, 8, 2);
-      fat::volume<ram> w{d};
+      fatfs::volume<ram> w{d};
       expect(w.mount().has_value());
-      expect(w.remove("loop.bin").error() == fat::Error::corrupt);
+      expect(w.remove("loop.bin").error() == fatfs::Error::corrupt);
     }
     {
       auto const d = fresh();
-      fat::volume<ram> v{d};
+      fatfs::volume<ram> v{d};
       expect(v.mount().has_value());
       expect(write_all(v, "bad.bin", pattern(3000)).has_value());
       st16(d, part + 1, 6, 0xFFF7); // 3 -> a bad-cluster mark, mid-file
-      fat::volume<ram> x{d};
+      fatfs::volume<ram> x{d};
       expect(x.mount().has_value());
-      auto f = x.open("bad.bin", fat::mode::read);
+      auto f = x.open("bad.bin", fatfs::mode::read);
       std::array<std::byte, 3000> buf{};
-      expect(f.has_value() and f->read(buf).error() == fat::Error::corrupt);
+      expect(f.has_value() and f->read(buf).error() == fatfs::Error::corrupt);
     }
   };
 

@@ -6,9 +6,9 @@
 /// format. One 512-byte sector window per volume; no heap.
 ///
 /// @code
-/// fat::volume<sd_card> v{};
+/// fatfs::volume<sd_card> v{};
 /// if (auto r = v.mount(); not r) { ... }
-/// auto f = v.open("/LOG/DATA.TXT", fat::mode::append);   // fat::result<file>
+/// auto f = v.open("/LOG/DATA.TXT", fatfs::mode::append);   // fatfs::result<file>
 /// f->write(std::as_bytes(std::span{"hello\n", 6}));
 /// f->close();                                            // size into the entry
 /// for (auto d = v.open_dir("/LOG"); auto e = d->next(); ) { if (not *e) break; ... }
@@ -23,10 +23,10 @@
 /// are read, as ASCII ('?' for the rest). Add the LFN writer and UTF-8 when a
 /// user needs them.
 /// Timestamps come from Clock: any type with `now() -> hal::date_time`, such
-/// as a hal::real_time_clock. Without one (fat::no_clock) they are
+/// as a hal::real_time_clock. Without one (fatfs::no_clock) they are
 /// 1980-01-01 00:00.
 /// @code
-/// fat::volume<sd_card, rtc> v{};                         // stamped from rtc::now()
+/// fatfs::volume<sd_card, rtc> v{};                         // stamped from rtc::now()
 /// @endcode
 /// shortcut: one sector at a time through the window; multi-block transfers
 /// for big reads and writes when speed matters.
@@ -46,7 +46,7 @@
 #include <string_view>
 #include <utility>
 
-namespace erworks::fat {
+namespace erworks::fatfs {
 
 /// What went wrong.
 enum class Error : std::uint8_t {
@@ -238,7 +238,7 @@ class dir_reader;
 
 /// A mounted FAT volume on Dev.
 /// @tparam Dev the block device (hal::block_device).
-/// @tparam Clock where timestamps come from (fat::clock_source).
+/// @tparam Clock where timestamps come from (fatfs::clock_source).
 template <hal::block_device Dev, clock_source Clock = no_clock>
 class volume {
 public:
@@ -1351,4 +1351,4 @@ auto format(Dev const &dev,
   return {};
 }
 
-} // namespace erworks::fat
+} // namespace erworks::fatfs

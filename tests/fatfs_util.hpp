@@ -1,9 +1,9 @@
 #pragma once
 
-// Test helpers for fat/: a sparse RAM block device (blocks never written read
+// Test helpers for fatfs/: a sparse RAM block device (blocks never written read
 // as zeros, so a >512 MiB volume is cheap), image files in and out, and
 // whole-file read/write.
-#include <fat/fat.hpp>
+#include <fatfs/fatfs.hpp>
 
 #include <algorithm>
 #include <array>
@@ -15,7 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace fat = erworks::fat;
+namespace fatfs = erworks::fatfs;
 namespace hal = erworks::hal;
 
 namespace {
@@ -78,7 +78,7 @@ auto pattern(std::size_t n, unsigned seed = 1) -> std::vector<std::byte> {
 }
 
 auto read_all(auto &v, std::string_view path) -> std::vector<std::byte> {
-  auto f = v.open(path, fat::mode::read);
+  auto f = v.open(path, fatfs::mode::read);
   if (not f) {
     return {};
   }
@@ -89,7 +89,7 @@ auto read_all(auto &v, std::string_view path) -> std::vector<std::byte> {
 }
 
 auto write_all(auto &v, std::string_view path, std::span<std::byte const> data,
-               fat::mode m = fat::mode::write) -> fat::result<> {
+               fatfs::mode m = fatfs::mode::write) -> fatfs::result<> {
   auto f = v.open(path, m);
   if (not f) {
     return std::unexpected(f.error());

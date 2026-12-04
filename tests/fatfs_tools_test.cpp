@@ -1,8 +1,8 @@
-// fat/ against dosfstools: images made by mkfs.fat (FAT12/16/32, with a
+// fatfs/ against dosfstools: images made by mkfs.fat (FAT12/16/32, with a
 // volume label) and by our format() get our changes, then must pass
 // `fsck.fat -n` and list the paths we made; our reader reads them back.
 // Arguments: mkfs.fat, fsck.fat, a scratch directory.
-#include "fat_util.hpp"
+#include "fatfs_util.hpp"
 
 #include <boost/ut.hpp>
 
@@ -49,8 +49,8 @@ void exercise(V &v, std::size_t big) {
   expect(v.mkdir("/DIR/SUB").has_value());
   expect(write_all(v, "/DIR/SUB/BIG.BIN", pattern(big)).has_value());
   expect(write_all(v, "/A.TXT", pattern(100, 2)).has_value());
-  expect(write_all(v, "/B.TXT", pattern(700, 3), fat::mode::append).has_value());
-  expect(write_all(v, "/B.TXT", pattern(900, 4), fat::mode::append).has_value());
+  expect(write_all(v, "/B.TXT", pattern(700, 3), fatfs::mode::append).has_value());
+  expect(write_all(v, "/B.TXT", pattern(900, 4), fatfs::mode::append).has_value());
   expect(v.remove("/A.TXT").has_value());
   expect(v.rename("/B.TXT", "C.TXT").has_value());
   for (int i = 0; i < 70; ++i) { // 72 entries with . and ..: past a 2 KiB cluster
@@ -87,7 +87,7 @@ auto main(int argc, char **argv) -> int {
   using boost::ut::expect;
   using boost::ut::operator""_test;
   if (argc != 4) {
-    std::fputs("usage: fat_tools_test MKFS FSCK DIR\n", stderr);
+    std::fputs("usage: fatfs_tools_test MKFS FSCK DIR\n", stderr);
     return 2;
   }
   mkfs = argv[1];
@@ -113,7 +113,7 @@ auto main(int argc, char **argv) -> int {
       expect(made == 0);
       auto const d = load(img);
       {
-        fat::volume<ram> v{d};
+        fatfs::volume<ram> v{d};
         expect(v.mount().has_value());
         expect(v.type() == k.bits);
         expect(names(v, "/").empty()); // the volume label is not a file
@@ -122,7 +122,7 @@ auto main(int argc, char **argv) -> int {
       save(d, img, 0, d.block_count());
       expect_clean(img);
       auto const e = load(img);
-      fat::volume<ram> w{e};
+      fatfs::volume<ram> w{e};
       expect(w.mount().has_value());
       verify(w, k.big);
     };
@@ -133,9 +133,9 @@ auto main(int argc, char **argv) -> int {
     auto const name = "our format, " + std::to_string(mib_count) + " MiB, fsck";
     boost::ut::test(name) = [&] {
       auto const d = make(mib_count * mib);
-      expect(fat::format(d).has_value());
+      expect(fatfs::format(d).has_value());
       {
-        fat::volume<ram> v{d};
+        fatfs::volume<ram> v{d};
         expect(v.mount().has_value());
         expect(v.type() == (mib_count > 512 ? 32U : 16U));
         exercise(v, 500'000);
@@ -143,7 +143,7 @@ auto main(int argc, char **argv) -> int {
       // fsck.fat reads a volume, not a partitioned disk: the partition only.
       save(d, img, part, d.block_count() - part);
       expect_clean(img);
-      fat::volume<ram> w{d};
+      fatfs::volume<ram> w{d};
       expect(w.mount().has_value());
       verify(w, 500'000);
     };
