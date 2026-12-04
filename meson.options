@@ -1,3 +1,4 @@
-option('tests', type : 'boolean', value : true, description : 'Build tests')
-option('docs', type : 'boolean', value : true, description : 'Build documentation')
-option('middlewares', type: 'array', choices: ['fatfs', 'usb', 'midi'], description: 'List of middlewares to build')
+option('tests', type: 'boolean', value: true, description: 'Build host tests')
+option('docs', type: 'boolean', value: true, description: 'Build documentation')
+option('middlewares', type: 'array', choices: ['fat', 'midi', 'usb'], value: ['fat', 'midi'],
+       description: 'Middlewares to build')

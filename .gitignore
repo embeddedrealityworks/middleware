@@ -70,3 +70,8 @@ Testing/
 # meson
 .meson-subproject-wrap-hash.txt
 
+
+# meson subprojects
+subprojects/*
+!subprojects/hal.wrap
+!subprojects/ut.wrap

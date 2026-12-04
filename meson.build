@@ -1,24 +1,28 @@
-project('middleware',
-  ['cpp'],
-  version : '0.0.1',
-  default_options : [
-    'cpp_std=c++23',
-    'default_library=static',
-    'cpp_eh=none',
-    'cpp_rtti=false',
-    'optimization=s',
-    'warning_level=3',
-    'debug=false',
-    'strip=true',
+project(
+    'middleware',
+    ['cpp'],
+    version: '0.0.1',
+    default_options: [
+        'cpp_std=c++23',
+        'cpp_eh=none',
+        'cpp_rtti=false',
+        'optimization=s',
+        'warning_level=3',
+        'debug=false',
+        'strip=true',
     ],
-  meson_version: '>1.12',
-  )
+    meson_version: '>=1.12',
+)
 
+# Header-only parts; -Dmiddlewares picks which. Each subdir adds its <part>_dep
+# to deps.
 deps = []
-foreach mdir : get_option('middlewares')
-  subdir(mdir)
+foreach part : get_option('middlewares')
+    subdir(part)
 endforeach
 
-middleware_dep = declare_dependency(
-  dependencies: deps
-  )
+middleware_dep = declare_dependency(dependencies: deps)
+
+if not meson.is_subproject() and get_option('tests') and not meson.is_cross_build()
+    subdir('tests')
+endif
