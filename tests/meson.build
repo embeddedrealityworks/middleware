@@ -1,20 +1,29 @@
-fs = import('fs')
-
 ut_dep = subproject('ut').get_variable('boostut_dep')
 
-foreach part : get_option('middlewares')
-    if fs.exists(part + '_test.cpp')
-        test(part, executable(part + '_test', part + '_test.cpp',
-                              dependencies: [middleware_dep, ut_dep]))
-    endif
-endforeach
+if 'midi' in get_option('middlewares')
+    test('midi', executable('midi_test', 'midi_test.cpp', dependencies: [midi_dep, ut_dep]))
+endif
 
-# fatfs/ against dosfstools, when they are installed.
-mkfs_fat = find_program('mkfs.fat', '/usr/sbin/mkfs.fat', '/sbin/mkfs.fat', required: false)
-fsck_fat = find_program('fsck.fat', '/usr/sbin/fsck.fat', '/sbin/fsck.fat', required: false)
-if 'fatfs' in get_option('middlewares') and mkfs_fat.found() and fsck_fat.found()
-    test('fatfs_tools',
-         executable('fatfs_tools_test', 'fatfs_tools_test.cpp', dependencies: [middleware_dep, ut_dep]),
-         args: [mkfs_fat, fsck_fat, meson.current_build_dir()],
-         timeout: 300)
+# fatfs in every name configuration, whatever the options say: 8.3 only,
+# LFN, LFN with UTF-8.
+if 'fatfs' in get_option('middlewares')
+    mkfs_fat = find_program('mkfs.fat', '/usr/sbin/mkfs.fat', '/sbin/mkfs.fat', required: false)
+    fsck_fat = find_program('fsck.fat', '/usr/sbin/fsck.fat', '/sbin/fsck.fat', required: false)
+    foreach name, defs : {'83': ['0', '0'], 'lfn': ['1', '0'], 'utf8': ['1', '1']}
+        args = ['-DERWORKS_FATFS_LFN=' + defs[0], '-DERWORKS_FATFS_UTF8=' + defs[1]]
+        deps_ = [fatfs_hal_dep, ut_dep]
+        test('fatfs_' + name,
+             executable('fatfs_test_' + name, 'fatfs_test.cpp', cpp_args: args,
+                        include_directories: fatfs_inc, dependencies: deps_))
+        # Against dosfstools, when they are installed.
+        if mkfs_fat.found() and fsck_fat.found()
+            work = meson.current_build_dir() / 'img_' + name
+            run_command('mkdir', '-p', work, check: true)
+            test('fatfs_tools_' + name,
+                 executable('fatfs_tools_test_' + name, 'fatfs_tools_test.cpp', cpp_args: args,
+                            include_directories: fatfs_inc, dependencies: deps_),
+                 args: [mkfs_fat, fsck_fat, work],
+                 timeout: 300)
+        endif
+    endforeach
 endif

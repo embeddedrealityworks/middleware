@@ -11,6 +11,12 @@
 #include <vector>
 
 namespace {
+// A listed name: as written with LFN, the 8.3 form without.
+auto listed(std::vector<std::string> as_written, std::vector<std::string> as_83)
+  -> std::vector<std::string> {
+  return fatfs::config::lfn ? as_written : as_83;
+}
+
 static_assert(fatfs::detail::to_83("readme.txt") ==
               std::array<char, 11>{'R', 'E', 'A', 'D', 'M', 'E', ' ', ' ', 'T', 'X', 'T'});
 static_assert(not fatfs::detail::to_83("toolongname.txt"));
@@ -62,7 +68,7 @@ auto main() -> int {
     fatfs::volume<ram> v{d};
     expect(v.mount().has_value());
     expect(read_all(v, "/A.TXT") == pattern(3000));
-    expect(names(v, "/") == std::vector<std::string>{"A.TXT"});
+    expect(names(v, "/") == listed({"a.txt"}, {"A.TXT"}));
   };
 
   "append, update, truncate"_test = [] {
@@ -101,7 +107,7 @@ auto main() -> int {
     expect(v.mkdir("/logs/old").has_value());
     expect(write_all(v, "/logs/old/x.bin", pattern(5000)).has_value());
     expect(write_all(v, "/logs/y.bin", pattern(10)).has_value());
-    expect(names(v, "/LOGS") == std::vector<std::string>{"OLD", "Y.BIN"});
+    expect(names(v, "/LOGS") == listed({"old", "y.bin"}, {"OLD", "Y.BIN"}));
     expect(read_all(v, "/logs/old/x.bin") == pattern(5000));
     expect(v.stat("/logs").has_value() and v.stat("/logs")->is_dir());
     expect(v.open("/logs", fatfs::mode::read).error() == fatfs::Error::is_dir);
@@ -110,14 +116,14 @@ auto main() -> int {
     expect(v.remove("/logs/old").error() == fatfs::Error::not_empty);
     expect(v.remove("/logs/old/x.bin").has_value());
     expect(v.remove("/logs/old").has_value());
-    expect(names(v, "/logs") == std::vector<std::string>{"Y.BIN"});
+    expect(names(v, "/logs") == listed({"y.bin"}, {"Y.BIN"}));
     expect(v.rename("/logs/y.bin", "z.dat").has_value());
-    expect(v.rename("/logs/z.dat", "bad name").error() == fatfs::Error::invalid_name);
-    expect(names(v, "/logs") == std::vector<std::string>{"Z.DAT"});
+    expect(v.rename("/logs/z.dat", "bad:name").error() == fatfs::Error::invalid_name);
+    expect(names(v, "/logs") == listed({"z.dat"}, {"Z.DAT"}));
     expect(read_all(v, "/logs/z.dat") == pattern(10));
     expect(write_all(v, "/logs/w.dat", {}).has_value());
     expect(v.rename("/logs/w.dat", "z.dat").error() == fatfs::Error::exists);
-    expect(v.open("/toolongname.txt", fatfs::mode::write).error() == fatfs::Error::invalid_name);
+    expect(v.open("/toolongname.txt", fatfs::mode::write).has_value() == fatfs::config::lfn);
     expect(v.open("/nodir/a.txt", fatfs::mode::write).error() == fatfs::Error::not_found);
   };
 
@@ -264,12 +270,117 @@ auto main() -> int {
     lfn(1, 0x01, 0);
     fatfs::volume<ram> w{d};
     expect(w.mount().has_value());
-    expect(names(w, "/") == std::vector<std::string>{"Long file name.txt"});
-    expect(read_all(w, "/long FILE name.TXT") == pattern(20));
+    if constexpr (fatfs::config::lfn) {
+      expect(names(w, "/") == std::vector<std::string>{"Long file name.txt"});
+      expect(read_all(w, "/long FILE name.TXT") == pattern(20));
+    } else { // the 8.3 name only
+      expect(names(w, "/") == std::vector<std::string>{"LONGFI~1.TXT"});
+      expect(w.stat("/Long file name.txt").error() == fatfs::Error::not_found);
+    }
     expect(read_all(w, "/LONGFI~1.TXT") == pattern(20)); // the 8.3 name works too
-    expect(w.remove("/Long file name.txt").has_value());
+    // Removed with its LFN entries, in either build.
+    expect(w.remove("/LONGFI~1.TXT").has_value());
     expect(d.at(root_lba, 0) == std::byte{0xE5} and d.at(root_lba, 32) == std::byte{0xE5} and
            d.at(root_lba, 64) == std::byte{0xE5});
+  };
+
+  "long names written"_test = [] {
+    if constexpr (not fatfs::config::lfn) {
+      return;
+    }
+    auto const d = make(16 * mib);
+    expect(fatfs::format(d).has_value());
+    fatfs::volume<ram> v{d};
+    expect(v.mount().has_value());
+    auto const fat_sz   = std::to_integer<std::uint32_t>(d.at(part, 22)) |
+                        std::to_integer<std::uint32_t>(d.at(part, 23)) << 8U;
+    auto const root_lba = part + 1 + 2 * fat_sz;
+    auto const sfn_at   = [&](std::size_t slot) {
+      std::string n;
+      for (std::size_t i = 0; i < 11; ++i) {
+        n += static_cast<char>(std::to_integer<unsigned char>(d.at(root_lba, slot * 32 + i)));
+      }
+      return n;
+    };
+    // 18 characters: two LFN entries, then the alias.
+    expect(write_all(v, "Long file name.txt", pattern(5)).has_value());
+    expect(d.at(root_lba, 0) == std::byte{0x42} and d.at(root_lba, 32) == std::byte{0x01});
+    expect(sfn_at(2) == "LONGFI~1TXT") << sfn_at(2);
+    expect(write_all(v, "Long file name 2.txt", pattern(6)).has_value());
+    expect(sfn_at(5) == "LONGFI~2TXT") << sfn_at(5);
+    // Only the case differs from 8.3: an LFN, and the alias without ~1.
+    expect(write_all(v, "readme.txt", pattern(7)).has_value());
+    expect(sfn_at(7) == "README  TXT") << sfn_at(7);
+    // Upper case 8.3: no LFN.
+    expect(write_all(v, "PLAIN.TXT", {}).has_value());
+    expect(sfn_at(8) == "PLAIN   TXT") << sfn_at(8); // right after readme's entries
+    // Spaces, dots, '+' and a long extension in the alias.
+    expect(write_all(v, ".my file+v1.2.backup", {}).has_value());
+    expect(sfn_at(11) == "MYFILE~1BAC") << sfn_at(11);
+    expect(names(v, "/") == std::vector<std::string>{"Long file name.txt", "Long file name 2.txt",
+                                                    "readme.txt", "PLAIN.TXT",
+                                                    ".my file+v1.2.backup"});
+    expect(read_all(v, "LONG FILE NAME.TXT") == pattern(5));
+    expect(read_all(v, "longfi~2.txt") == pattern(6)); // the alias works too
+    // 255 units is the limit; reserved characters and a trailing dot or
+    // space are not names.
+    expect(write_all(v, std::string(255, 'x'), pattern(3)).has_value());
+    expect(read_all(v, std::string(255, 'X')) == pattern(3));
+    expect(write_all(v, std::string(256, 'y'), {}).error() == fatfs::Error::invalid_name);
+    for (auto const *bad : {"a:b", "a*b", "a?b", "a\\b", "a|b", "a<b", "a\"b", "end.", "end "}) {
+      expect(write_all(v, bad, {}).error() == fatfs::Error::invalid_name) << bad;
+    }
+    // A case change is a rename of the same entry; a taken name is not.
+    expect(v.rename("readme.txt", "ReadMe.txt").has_value());
+    expect(v.rename("ReadMe.txt", "Long file name.txt").error() == fatfs::Error::exists);
+    expect(v.rename("Long file name 2.txt", "Second, renamed.txt").has_value());
+    expect(read_all(v, "second, renamed.txt") == pattern(6));
+    expect(not v.stat("Long file name 2.txt").has_value());
+    // Long names in a subdirectory grown past its cluster (1 KiB: 32
+    // entries; each name below takes 3).
+    expect(v.mkdir("/A long directory name").has_value());
+    for (int i = 0; i < 30; ++i) {
+      expect(write_all(v, "/A long directory name/entry number " + std::to_string(i),
+                       pattern(4, static_cast<unsigned>(i)))
+               .has_value());
+    }
+    expect(names(v, "/a long directory name").size() == 30U);
+    expect(read_all(v, "/A long directory name/entry number 29") == pattern(4, 29));
+    expect(v.remove("/A long directory name/entry number 5").has_value());
+    expect(names(v, "/A long directory name").size() == 29U);
+    fatfs::volume<ram> w{d};
+    expect(w.mount().has_value());
+    expect(read_all(w, "/A long directory name/entry number 0") == pattern(4, 0));
+  };
+
+  "UTF-8 names"_test = [] {
+    if constexpr (not fatfs::config::lfn) {
+      return;
+    }
+    auto const d = make(16 * mib);
+    expect(fatfs::format(d).has_value());
+    fatfs::volume<ram> v{d};
+    expect(v.mount().has_value());
+    std::string const umlaut = "M\xC3\xA4\xC3\xA4r\xC3\xA4 \xE2\x82\xAC.txt"; // "Määrä €.txt"
+    std::string const piano  = "\xF0\x9F\x8E\xB9.mid";                      // U+1F3B9, a pair
+    if constexpr (fatfs::config::utf8) {
+      expect(write_all(v, umlaut, pattern(8)).has_value());
+      expect(write_all(v, piano, pattern(9)).has_value());
+      expect(names(v, "/") == std::vector<std::string>{umlaut, piano});
+      expect(read_all(v, umlaut) == pattern(8));
+      expect(read_all(v, piano) == pattern(9));
+      // Bad UTF-8: a lone continuation byte, an overlong '/', a surrogate,
+      // a cut sequence, past U+10FFFF.
+      for (std::string const bad : {"a\x80", "\xC0\xAF", "\xED\xA0\x80", "\xE2\x82", "\xF4\x90\x80\x80"}) {
+        expect(write_all(v, bad, {}).error() == fatfs::Error::invalid_name);
+      }
+      fatfs::volume<ram> w{d};
+      expect(w.mount().has_value());
+      expect(read_all(w, umlaut) == pattern(8));
+    } else {
+      // ASCII only: not a name to make; a PC's shows with '?'.
+      expect(write_all(v, umlaut, {}).error() == fatfs::Error::invalid_name);
+    }
   };
 
   "timestamps from the clock"_test = [] {
@@ -296,9 +407,10 @@ auto main() -> int {
     auto const fat_sz   = std::to_integer<std::uint32_t>(d.at(part, 22)) |
                         std::to_integer<std::uint32_t>(d.at(part, 23)) << 8U;
     auto const root_lba = part + 1 + 2 * fat_sz;
-    expect(d.at(root_lba, 13) == std::byte{100});
-    expect(fatfs::detail::from_fat(fatfs::detail::ld16(&d.at(root_lba, 16)),
-                                 fatfs::detail::ld16(&d.at(root_lba, 14))) == made);
+    auto const e        = fatfs::config::lfn ? 32U : 0U; // "a.txt" has an LFN entry first
+    expect(d.at(root_lba, e + 13) == std::byte{100});
+    expect(fatfs::detail::from_fat(fatfs::detail::ld16(&d.at(root_lba, e + 16)),
+                                   fatfs::detail::ld16(&d.at(root_lba, e + 14))) == made);
     // Without a clock: 1980-01-01.
     fatfs::volume<ram> w{d};
     expect(w.mount().has_value());

@@ -2,3 +2,7 @@ option('tests', type: 'boolean', value: true, description: 'Build host tests')
 option('docs', type: 'boolean', value: true, description: 'Build documentation')
 option('middlewares', type: 'array', choices: ['fatfs', 'midi', 'usb'], value: ['fatfs', 'midi'],
        description: 'Middlewares to build')
+option('fatfs_lfn', type: 'boolean', value: false,
+       description: 'fatfs: read and write long file names (more flash; see README)')
+option('fatfs_utf8', type: 'boolean', value: false,
+       description: 'fatfs: names as UTF-8 (needs fatfs_lfn)')

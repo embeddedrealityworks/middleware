@@ -40,6 +40,11 @@ auto lists(check const &c, std::string const &path) -> bool {
   return c.out.find("Checking file " + path + "\n") != std::string::npos;
 }
 
+// 40 units: 4 LFN entries; with UTF-8, two-byte and four-byte characters.
+std::string const long_name = fatfs::config::utf8
+                                ? "S\xC3\xA4\xC3\xA4t\xC3\xB6 \xF0\x9F\x8E\xB9 and a long tail 1234567.txt"
+                                : "A file with quite a long name 123456.txt";
+
 // The same changes on any volume: nested directories, a file over many
 // clusters, appends, a remove, a rename, a directory grown past one cluster.
 template <typename V>
@@ -58,6 +63,14 @@ void exercise(V &v, std::size_t big) {
              .has_value());
   }
   expect(v.remove("/DIR/F3").has_value());
+  if constexpr (fatfs::config::lfn) {
+    expect(v.mkdir("/A long directory").has_value());
+    expect(write_all(v, "/A long directory/" + long_name, pattern(3000, 5)).has_value());
+    expect(write_all(v, "/A long directory/to be renamed.txt", pattern(10, 6)).has_value());
+    expect(v.rename("/A long directory/to be renamed.txt", "Renamed, still long.txt").has_value());
+    expect(write_all(v, "/A long directory/gone soon.txt", {}).has_value());
+    expect(v.remove("/A long directory/gone soon.txt").has_value());
+  }
 }
 
 template <typename V>
@@ -71,6 +84,12 @@ void verify(V &v, std::size_t big) {
   expect(read_all(v, "/DIR/F69") == pattern(10, 69));
   expect(not v.stat("/A.TXT").has_value());
   expect(names(v, "/DIR").size() == 70U); // SUB and 69 files
+  if constexpr (fatfs::config::lfn) {
+    expect(names(v, "/A long directory") ==
+           std::vector<std::string>{long_name, "Renamed, still long.txt"});
+    expect(read_all(v, "/a long directory/" + long_name) == pattern(3000, 5));
+    expect(read_all(v, "/A long directory/renamed, still long.txt") == pattern(10, 6));
+  }
 }
 
 void expect_clean(std::string const &img) {

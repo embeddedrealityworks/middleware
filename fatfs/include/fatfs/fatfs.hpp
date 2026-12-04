@@ -19,9 +19,16 @@
 /// FAT (every copy), then directory entry, so a cut leaves at worst lost
 /// clusters, not a file pointing at garbage.
 ///
-/// shortcut: new names must fit 8.3 (no LFN entries written); long names
-/// are read, as ASCII ('?' for the rest). Add the LFN writer and UTF-8 when a
-/// user needs them.
+/// Names: build options (meson -Dfatfs_lfn, -Dfatfs_utf8; macros
+/// ERWORKS_FATFS_LFN and ERWORKS_FATFS_UTF8) trade flash for long names:
+/// - neither: 8.3 names only, ASCII. LFN entries a PC made are still removed
+///   with their file, but the 8.3 alias is the name.
+/// - lfn: long names read and written (up to 255 UTF-16 units; a unique
+///   NAME~N alias is made for each), ASCII only ('?' for the rest on read).
+/// - lfn + utf8: names in and out as UTF-8, any Unicode character.
+/// Matching ignores ASCII case only.
+/// shortcut: no Unicode case folding (Windows' upcase table); "É" and "é" are
+/// two names.
 /// Timestamps come from Clock: any type with `now() -> hal::date_time`, such
 /// as a hal::real_time_clock. Without one (fatfs::no_clock) they are
 /// 1980-01-01 00:00.
@@ -46,7 +53,24 @@
 #include <string_view>
 #include <utility>
 
+#ifndef ERWORKS_FATFS_LFN
+#define ERWORKS_FATFS_LFN 0
+#endif
+#ifndef ERWORKS_FATFS_UTF8
+#define ERWORKS_FATFS_UTF8 0
+#endif
+
 namespace erworks::fatfs {
+
+/// The build options.
+namespace config {
+inline constexpr bool lfn  = ERWORKS_FATFS_LFN != 0;  ///< Long names read and written.
+inline constexpr bool utf8 = ERWORKS_FATFS_UTF8 != 0; ///< Names are UTF-8.
+static_assert(lfn || not utf8, "fatfs: utf8 needs lfn");
+/// Bytes a name can take: 8.3 with its dot, 255 ASCII characters, or 255
+/// UTF-16 units as UTF-8 (3 bytes each at most; a pair makes 4).
+inline constexpr std::size_t name_max = lfn ? (utf8 ? 765 : 255) : 12;
+} // namespace config
 
 /// What went wrong.
 enum class Error : std::uint8_t {
@@ -56,7 +80,7 @@ enum class Error : std::uint8_t {
   not_found,    ///< No such file or directory.
   exists,       ///< The name is taken.
   full,         ///< No free cluster, or the fixed root directory is full.
-  invalid_name, ///< Empty, or does not fit 8.3.
+  invalid_name, ///< Empty, bad characters, too long (or not 8.3 without LFN).
   not_dir,      ///< A path component is a file.
   is_dir,       ///< A file operation on a directory.
   not_empty,    ///< Removing a directory with entries in it.
@@ -88,8 +112,8 @@ inline constexpr std::uint8_t lfn       = 0x0F;
 
 /// One directory entry as listed.
 struct entry {
-  std::array<char, 256> buf{};
-  std::size_t           len        = 0;
+  std::array<char, config::name_max> buf{};
+  std::size_t                        len = 0;
   std::uint8_t          attributes = 0;
   std::uint32_t         size       = 0;
   std::uint32_t         cluster    = 0; ///< First cluster; 0 when empty.
@@ -160,7 +184,8 @@ constexpr auto to_83(std::string_view n) -> std::optional<std::array<char, 11>> 
   out.fill(' ');
   auto const put = [&](std::string_view s, std::size_t at) {
     for (char c : s) {
-      if (static_cast<unsigned char>(c) <= 0x20 || bad.find(c) != std::string_view::npos) {
+      auto const u = static_cast<unsigned char>(c);
+      if (u <= 0x20 || u >= 0x80 || bad.find(c) != std::string_view::npos) {
         return false;
       }
       out[at++] = upper(c);
@@ -176,6 +201,105 @@ constexpr auto to_83(std::string_view n) -> std::optional<std::array<char, 11>> 
   return out;
 }
 
+/// Whether c may be in an 8.3 name.
+constexpr auto sfn_char(char16_t c) -> bool {
+  return c > 0x20 && c < 0x80 &&
+         std::string_view{"\"*+,./:;<=>?[\\]|"}.find(static_cast<char>(c)) == std::string_view::npos;
+}
+
+/// A name as UTF-16 units: UTF-8 (strict: no overlong forms, no surrogates)
+/// with config::utf8, else ASCII. False when it is not, or is over 255 units.
+constexpr auto to_utf16(std::string_view s, std::array<char16_t, 255> &out, std::size_t &n)
+  -> bool {
+  n = 0;
+  for (std::size_t i = 0; i < s.size();) {
+    std::uint32_t c   = static_cast<unsigned char>(s[i]);
+    std::size_t   len = 1;
+    if (c >= 0x80) {
+      if constexpr (not config::utf8) {
+        return false;
+      }
+      len = c >= 0xF8 ? 0 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 0;
+      if (len == 0 || i + len > s.size()) {
+        return false;
+      }
+      c &= 0x7FU >> len;
+      for (std::size_t k = 1; k < len; ++k) {
+        auto const b = static_cast<unsigned char>(s[i + k]);
+        if ((b & 0xC0U) != 0x80U) {
+          return false;
+        }
+        c = c << 6U | (b & 0x3FU);
+      }
+      constexpr std::array<std::uint32_t, 5> least{0, 0, 0x80, 0x800, 0x10000};
+      if (c < least[len] || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
+        return false;
+      }
+    }
+    if (c >= 0x10000) { // a surrogate pair
+      if (n + 2 > out.size()) {
+        return false;
+      }
+      c -= 0x10000;
+      out[n++] = static_cast<char16_t>(0xD800U + (c >> 10U));
+      out[n++] = static_cast<char16_t>(0xDC00U + (c & 0x3FFU));
+    } else {
+      if (n + 1 > out.size()) {
+        return false;
+      }
+      out[n++] = static_cast<char16_t>(c);
+    }
+    i += len;
+  }
+  return n > 0;
+}
+
+/// UTF-16 units to the entry's name: UTF-8 with config::utf8, else ASCII
+/// with '?' for the rest (and for a surrogate without its pair).
+constexpr void from_utf16(char16_t const *u, std::size_t n, entry &out) {
+  out.len = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    std::uint32_t c = u[i];
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n && u[i + 1] >= 0xDC00 && u[i + 1] <= 0xDFFF) {
+      c = 0x10000 + ((c - 0xD800U) << 10U) + (u[++i] - 0xDC00U);
+    } else if (c >= 0xD800 && c <= 0xDFFF) {
+      c = '?';
+    }
+    if constexpr (config::utf8) {
+      auto const put = [&](std::uint32_t b) { out.buf[out.len++] = static_cast<char>(b); };
+      if (c < 0x80) {
+        put(c);
+      } else if (c < 0x800) {
+        put(0xC0U | c >> 6U);
+        put(0x80U | (c & 0x3FU));
+      } else if (c < 0x10000) {
+        put(0xE0U | c >> 12U);
+        put(0x80U | (c >> 6U & 0x3FU));
+        put(0x80U | (c & 0x3FU));
+      } else {
+        put(0xF0U | c >> 18U);
+        put(0x80U | (c >> 12U & 0x3FU));
+        put(0x80U | (c >> 6U & 0x3FU));
+        put(0x80U | (c & 0x3FU));
+      }
+    } else {
+      out.buf[out.len++] = c < 0x80 ? static_cast<char>(c) : '?';
+    }
+  }
+}
+
+/// Whether u is a valid long name: no control or reserved characters, not
+/// ending in '.' or ' ' (Windows would drop them).
+constexpr auto lfn_ok(std::array<char16_t, 255> const &u, std::size_t n) -> bool {
+  constexpr std::u16string_view bad = u"\"*/:<>?\\|";
+  for (std::size_t i = 0; i < n; ++i) {
+    if (u[i] < 0x20 || bad.find(u[i]) != std::u16string_view::npos) {
+      return false;
+    }
+  }
+  return n > 0 && u[n - 1] != u'.' && u[n - 1] != u' ';
+}
+
 /// The checksum an LFN entry keeps of its 8.3 name.
 constexpr auto lfn_checksum(std::byte const *sfn) -> std::uint8_t {
   std::uint8_t s = 0;
@@ -185,8 +309,17 @@ constexpr auto lfn_checksum(std::byte const *sfn) -> std::uint8_t {
   return s;
 }
 
-/// An 8.3 entry name as "NAME.EXT", in lower case where the NT flags say.
-constexpr void sfn_name(std::byte const *e, entry &out) {
+/// Where the 13 UTF-16 units of an LFN entry sit.
+inline constexpr std::array<std::uint8_t, 13> lfn_at{1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+
+/// Entry index meaning none.
+inline constexpr std::uint32_t no_index = 0xFFFF'FFFFU;
+
+/// An 8.3 entry name as "NAME.EXT" into out (12 bytes at least), in lower
+/// case where the NT flags say; its length.
+template <std::size_t N>
+constexpr auto sfn_name(std::byte const *e, std::array<char, N> &out) -> std::size_t {
+  static_assert(N >= 12);
   auto const nt = std::to_integer<unsigned>(e[12]);
   auto const ch = [&](int i, bool lower) {
     auto c = static_cast<char>(std::to_integer<unsigned char>(e[i]));
@@ -195,16 +328,17 @@ constexpr void sfn_name(std::byte const *e, entry &out) {
     }
     return lower && c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
   };
-  out.len = 0;
+  std::size_t len = 0;
   for (int i = 0; i < 8 && e[i] != std::byte{' '}; ++i) {
-    out.buf[out.len++] = ch(i, (nt & 0x08U) != 0);
+    out[len++] = ch(i, (nt & 0x08U) != 0);
   }
   if (e[8] != std::byte{' '}) {
-    out.buf[out.len++] = '.';
+    out[len++] = '.';
     for (int i = 8; i < 11 && e[i] != std::byte{' '}; ++i) {
-      out.buf[out.len++] = ch(i, (nt & 0x10U) != 0);
+      out[len++] = ch(i, (nt & 0x10U) != 0);
     }
   }
+  return len;
 }
 
 /// Splits "/a/b/c" into "/a/b" and "c".
@@ -340,12 +474,12 @@ public:
     if (not f) {
       return std::unexpected(f.error());
     }
-    if (f->root || f->e.is_dir()) {
+    if (f->root || f->is_dir()) {
       return std::unexpected(Error::is_dir);
     }
-    file<volume> out{*this, f->lba, f->off, f->e.cluster, f->e.size, m != mode::read};
-    if (m == mode::write && f->e.cluster != 0) {
-      if (auto r = free_chain(f->e.cluster); not r) {
+    file<volume> out{*this, f->lba, f->off, f->cluster, f->size, m != mode::read};
+    if (m == mode::write && f->cluster != 0) {
+      if (auto r = free_chain(f->cluster); not r) {
         return std::unexpected(r.error());
       }
       out.first = 0;
@@ -367,10 +501,10 @@ public:
     if (not f) {
       return std::unexpected(f.error());
     }
-    if (not f->root && not f->e.is_dir()) {
+    if (not f->root && not f->is_dir()) {
       return std::unexpected(Error::not_dir);
     }
-    return dir_reader<volume>{*this, f->root ? root_start() : dir_of(f->e.cluster)};
+    return dir_reader<volume>{*this, f->root ? root_start() : dir_of(f->cluster)};
   }
 
   /// The entry at path (not the root).
@@ -382,7 +516,14 @@ public:
     if (f->root) {
       return std::unexpected(Error::invalid_name);
     }
-    return f->e;
+    // Read again from its first LFN entry, this time with the name.
+    entry e{};
+    auto  idx = f->first_idx;
+    auto  r   = read_entry(f->dir, idx, &e);
+    if (not r || not *r) {
+      return std::unexpected(r ? Error::corrupt : r.error());
+    }
+    return e;
   }
 
   /// Makes a directory; its parent must exist.
@@ -392,7 +533,7 @@ public:
     if (not p) {
       return std::unexpected(p.error());
     }
-    auto const parent_clus = p->root ? 0U : p->e.cluster; // ".." of a root child is 0
+    auto const parent_clus = p->root ? 0U : p->cluster; // ".." of a root child is 0
     auto       c           = alloc(0);
     if (not c) {
       return std::unexpected(c.error());
@@ -424,18 +565,24 @@ public:
     if (f->root) {
       return std::unexpected(Error::invalid_name);
     }
-    if (f->e.is_dir()) {
-      dir_reader<volume> d{*this, dir_of(f->e.cluster)};
-      auto            n = d.next();
-      if (not n) {
-        return std::unexpected(n.error());
-      }
-      if (*n) {
-        return std::unexpected(Error::not_empty);
+    if (f->is_dir()) {
+      // Empty: nothing but "." and "..", checked by their raw 8.3 names.
+      for (std::uint32_t idx = 0;;) {
+        auto n = read_entry(dir_of(f->cluster), idx);
+        if (not n) {
+          return std::unexpected(n.error());
+        }
+        if (not *n) {
+          break;
+        }
+        auto const *e = &win[(**n).off];
+        if (e[0] != std::byte{'.'} || (e[1] != std::byte{' '} && e[1] != std::byte{'.'})) {
+          return std::unexpected(Error::not_empty);
+        }
       }
     }
-    if (f->e.cluster != 0) {
-      if (auto r = free_chain(f->e.cluster); not r) {
+    if (f->cluster != 0) {
+      if (auto r = free_chain(f->cluster); not r) {
         return r;
       }
     }
@@ -445,12 +592,10 @@ public:
     return flush();
   }
 
-  /// Gives the entry at path a new name in the same directory.
+  /// Gives the entry at path a new name in the same directory. The new
+  /// entries go in before the old ones go, so a cut leaves two names, not
+  /// none.
   auto rename(std::string_view path, std::string_view new_name) -> result<> {
-    auto const sfn = detail::to_83(new_name);
-    if (not sfn) {
-      return std::unexpected(Error::invalid_name);
-    }
     auto f = find(path);
     if (not f) {
       return std::unexpected(f.error());
@@ -459,21 +604,23 @@ public:
       return std::unexpected(Error::invalid_name);
     }
     if (auto t = find_in(f->dir, new_name); t) {
-      return std::unexpected(Error::exists);
+      if (t->idx != f->idx) { // the same entry: a change of case
+        return std::unexpected(Error::exists);
+      }
     } else if (t.error() != Error::not_found) {
       return std::unexpected(t.error());
-    }
-    if (auto r = drop_entries(f->dir, f->first_idx, f->idx); not r) {
-      return r;
     }
     if (auto r = load(f->lba); not r) {
       return r;
     }
-    for (std::size_t i = 0; i < 11; ++i) {
-      win[f->off + i] = std::byte(static_cast<unsigned char>((*sfn)[i]));
+    std::array<std::byte, 32> tmpl{};
+    std::copy_n(&win[f->off], tmpl.size(), tmpl.begin());
+    if (auto r = add_entry(f->dir, new_name, tmpl, f->idx); not r) {
+      return r;
     }
-    win[f->off + 12] = std::byte{0};
-    dirty            = true;
+    if (auto r = drop_entries(f->dir, f->first_idx, f->idx + 1); not r) {
+      return r;
+    }
     return flush();
   }
 
@@ -508,20 +655,26 @@ private:
   friend class file<volume>;
   friend class dir_reader<volume>;
 
-  // Where a found entry sits: its 8.3 entry, and the first of its LFN entries.
+  // An entry without its name (names are big: only who needs one reads it),
+  // and where it sits: its 8.3 entry, and the first of its LFN entries.
   struct found {
-    entry         e{};
-    bool          root      = false;
+    std::uint8_t   attributes = 0;
+    std::uint32_t  size       = 0;
+    std::uint32_t  cluster    = 0;
+    hal::date_time modified{};
+    bool           root      = false;
     std::uint32_t dir       = 0; // the directory it is in
     std::uint32_t idx       = 0;
     std::uint32_t first_idx = 0;
     std::uint32_t lba       = 0;
     std::uint16_t off       = 0;
+
+    [[nodiscard]] auto is_dir() const -> bool { return (attributes & attr::directory) != 0; }
   };
 
   // LFN pieces gathered before their 8.3 entry.
   struct lfn_state {
-    std::array<char, 256> buf{};
+    std::array<char16_t, config::lfn ? 260 : 1> buf{}; // the units; kept only with LFN
     std::uint32_t         first = 0;
     std::uint8_t          seq   = 0; // the next expected order, 0 when none
     std::uint8_t          sum   = 0;
@@ -769,7 +922,9 @@ private:
   // The next 8.3 entry from idx on (skipping free, volume label and LFN
   // entries, gathering the LFN), or nullopt at the end of the directory.
   // idx ends past the entry returned.
-  auto read_entry(std::uint32_t dir, std::uint32_t &idx) -> result<std::optional<found>> {
+  // With name, also the entry with its name.
+  auto read_entry(std::uint32_t dir, std::uint32_t &idx, entry *name = nullptr)
+    -> result<std::optional<found>> {
     lfn_state l{};
     for (;; ++idx) {
       auto lba = entry_lba(dir, idx);
@@ -806,20 +961,29 @@ private:
       f.idx          = idx;
       f.lba          = **lba;
       f.off          = off;
-      f.e.attributes = a;
-      f.e.size       = detail::ld32(e + 28);
-      f.e.cluster    = std::uint32_t{detail::ld16(e + 20)} << 16U | detail::ld16(e + 26);
-      f.e.modified   = detail::from_fat(detail::ld16(e + 24), detail::ld16(e + 22));
+      f.attributes = a;
+      f.size       = detail::ld32(e + 28);
+      f.cluster    = std::uint32_t{detail::ld16(e + 20)} << 16U | detail::ld16(e + 26);
+      f.modified   = detail::from_fat(detail::ld16(e + 24), detail::ld16(e + 22));
       if (bits != 32) {
-        f.e.cluster &= 0xFFFFU;
+        f.cluster &= 0xFFFFU;
       }
-      if (l.seq == 1 && l.sum == detail::lfn_checksum(e)) {
-        f.e.buf       = l.buf;
-        f.e.len       = l.len;
-        f.first_idx   = l.first;
-      } else {
-        detail::sfn_name(e, f.e);
-        f.first_idx = idx;
+      auto const lfn_ok = l.seq == 1 && l.sum == detail::lfn_checksum(e);
+      f.first_idx       = lfn_ok ? l.first : idx; // LFN entries go with it, LFN build or not
+      if (name != nullptr) {
+        name->attributes = f.attributes;
+        name->size       = f.size;
+        name->cluster    = f.cluster;
+        name->modified   = f.modified;
+        if constexpr (config::lfn) {
+          if (lfn_ok) {
+            detail::from_utf16(l.buf.data(), l.len, *name);
+          } else {
+            name->len = detail::sfn_name(e, name->buf);
+          }
+        } else {
+          name->len = detail::sfn_name(e, name->buf);
+        }
       }
       ++idx;
       return f;
@@ -844,35 +1008,34 @@ private:
       return;
     }
     l.seq = n;
-    constexpr std::array<std::uint8_t, 13> at{1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
-    for (std::size_t i = 0; i < at.size(); ++i) {
-      auto const ch  = detail::ld16(e + at[i]);
+    for (std::size_t i = 0; i < detail::lfn_at.size(); ++i) {
+      auto const ch  = detail::ld16(e + detail::lfn_at[i]);
       auto const pos = (n - 1U) * 13U + i;
       if (ch == 0x0000 || ch == 0xFFFF) {
         l.len = std::min<std::size_t>(l.len, pos);
         break;
       }
-      if (pos < 255) {
-        l.buf[pos] = ch < 0x80 ? static_cast<char>(ch) : '?';
+      if constexpr (config::lfn) {
+        if (pos < 255) {
+          l.buf[pos] = static_cast<char16_t>(ch);
+        }
       }
     }
   }
 
   auto find_in(std::uint32_t dir, std::string_view name) -> result<found> {
+    entry e{};
     for (std::uint32_t idx = 0;;) {
-      auto f = read_entry(dir, idx);
+      auto f = read_entry(dir, idx, &e);
       if (not f) {
         return std::unexpected(f.error());
       }
       if (not *f) {
         return std::unexpected(Error::not_found);
       }
-      auto const sfn = [&] {
-        entry s{};
-        detail::sfn_name(&win[(**f).off], s);
-        return s;
-      }();
-      if (detail::iequal((**f).e.name(), name) || detail::iequal(sfn.name(), name)) {
+      std::array<char, 12> sfn{};
+      auto const           sn = detail::sfn_name(&win[(**f).off], sfn);
+      if (detail::iequal(e.name(), name) || detail::iequal({sfn.data(), sn}, name)) {
         return **f;
       }
     }
@@ -888,10 +1051,10 @@ private:
       if (part.empty()) {
         continue;
       }
-      if (not cur.root && not cur.e.is_dir()) {
+      if (not cur.root && not cur.is_dir()) {
         return std::unexpected(Error::not_dir);
       }
-      auto n = find_in(cur.root ? root_start() : dir_of(cur.e.cluster), part);
+      auto n = find_in(cur.root ? root_start() : dir_of(cur.cluster), part);
       if (not n) {
         return n;
       }
@@ -921,53 +1084,108 @@ private:
     detail::st32(e + 28, size);
   }
 
-  // A new 8.3 entry in the directory at parent.
+  // A new entry in the directory at parent.
   auto create(std::string_view parent, std::string_view leaf, std::uint8_t a,
               std::uint32_t clus) -> result<> {
-    auto const sfn = detail::to_83(leaf);
-    if (not sfn) {
-      return std::unexpected(Error::invalid_name);
-    }
     auto p = find(parent);
     if (not p) {
       return std::unexpected(p.error());
     }
-    if (not p->root && not p->e.is_dir()) {
+    if (not p->root && not p->is_dir()) {
       return std::unexpected(Error::not_dir);
     }
-    auto const dir = p->root ? root_start() : dir_of(p->e.cluster);
+    auto const dir = p->root ? root_start() : dir_of(p->cluster);
     if (auto t = find_in(dir, leaf); t) {
       return std::unexpected(Error::exists);
     } else if (t.error() != Error::not_found) {
       return std::unexpected(t.error());
     }
-    // The first free entry, growing the directory when there is none.
+    std::array<std::byte, 32> tmpl{};
+    write_sfn(tmpl.data(), {}, a, clus, 0);
+    return add_entry(dir, leaf, tmpl);
+  }
+
+  // Entries for name in dir: LFN ones when it needs them, then an 8.3 one
+  // from tmpl (all but the name). skip: an entry whose 8.3 name may be
+  // reused (the one a rename replaces).
+  auto add_entry(std::uint32_t dir, std::string_view name, std::array<std::byte, 32> const &tmpl,
+                 std::uint32_t skip = detail::no_index) -> result<> {
+    std::array<char, 11>      sfn{};
+    std::array<char16_t, 255> u{};
+    std::size_t               un    = 0;
+    std::uint32_t             n_lfn = 0;
+    auto const                plain = detail::to_83(name);
+    if constexpr (config::lfn) {
+      if (not detail::to_utf16(name, u, un) || not detail::lfn_ok(u, un)) {
+        return std::unexpected(Error::invalid_name);
+      }
+      // An 8.3 name already in upper case needs no LFN.
+      if (plain && std::ranges::none_of(name, [](char c) { return c >= 'a' && c <= 'z'; })) {
+        sfn = *plain;
+      } else {
+        auto a = alias(dir, u, un, skip);
+        if (not a) {
+          return std::unexpected(a.error());
+        }
+        sfn   = *a;
+        n_lfn = static_cast<std::uint32_t>((un + 12) / 13);
+      }
+    } else {
+      if (not plain) {
+        return std::unexpected(Error::invalid_name);
+      }
+      sfn = *plain;
+    }
+    auto start = free_run(dir, n_lfn + 1);
+    if (not start) {
+      return std::unexpected(start.error());
+    }
+    std::array<std::byte, 11> raw{};
+    std::ranges::transform(sfn, raw.begin(), [](char c) { return std::byte(static_cast<unsigned char>(c)); });
+    auto const sum = detail::lfn_checksum(raw.data());
+    for (std::uint32_t k = 0; k <= n_lfn; ++k) {
+      auto const idx = *start + k;
+      auto       lba = entry_lba(dir, idx);
+      if (not lba || not *lba) {
+        return std::unexpected(lba ? Error::corrupt : lba.error());
+      }
+      if (auto r = load(**lba); not r) {
+        return r;
+      }
+      auto *e = &win[(idx % (detail::sector / 32)) * 32];
+      if (k < n_lfn) { // LFN pieces, the last one first
+        auto const ord = n_lfn - k;
+        std::fill_n(e, 32, std::byte{0});
+        e[0]  = std::byte(ord | (k == 0 ? 0x40U : 0U));
+        e[11] = std::byte{attr::lfn};
+        e[13] = std::byte{sum};
+        for (std::size_t i = 0; i < detail::lfn_at.size(); ++i) {
+          auto const pos = (ord - 1U) * 13U + i;
+          detail::st16(e + detail::lfn_at[i], pos < un ? u[pos] : pos == un ? 0U : 0xFFFFU);
+        }
+      } else {
+        std::ranges::copy(tmpl, e);
+        std::ranges::copy(raw, e);
+        e[12] = std::byte{0};
+      }
+      dirty = true;
+    }
+    return flush();
+  }
+
+  // The first of need free entries in a row, growing the directory if it
+  // ends first.
+  auto free_run(std::uint32_t dir, std::uint32_t need) -> result<std::uint32_t> {
+    std::uint32_t run   = 0;
+    std::uint32_t start = 0;
     for (std::uint32_t idx = 0;; ++idx) {
       auto lba = entry_lba(dir, idx);
       if (not lba) {
         return std::unexpected(lba.error());
       }
       if (not *lba) {
-        if (dir == 0) {
-          return std::unexpected(Error::full);
-        }
-        auto last = dir;
-        for (;;) {
-          auto n = next(last);
-          if (not n) {
-            return std::unexpected(n.error());
-          }
-          if (*n == detail::eoc) {
-            break;
-          }
-          last = *n;
-        }
-        auto c = alloc(last);
-        if (not c) {
-          return std::unexpected(c.error());
-        }
-        if (auto r = zero_cluster(*c); not r) {
-          return r;
+        if (auto r = grow(dir); not r) {
+          return std::unexpected(r.error());
         }
         lba = entry_lba(dir, idx);
         if (not lba || not *lba) {
@@ -975,16 +1193,146 @@ private:
         }
       }
       if (auto r = load(**lba); not r) {
-        return r;
+        return std::unexpected(r.error());
       }
-      auto *e  = &win[(idx % (detail::sector / 32)) * 32];
-      auto  b0 = std::to_integer<unsigned>(e[0]);
+      auto const b0 = std::to_integer<unsigned>(win[(idx % (detail::sector / 32)) * 32]);
       if (b0 == 0 || b0 == 0xE5) {
-        write_sfn(e, *sfn, a, clus, 0);
-        dirty = true;
-        return flush();
+        if (run == 0) {
+          start = idx;
+        }
+        if (++run == need) {
+          return start;
+        }
+      } else {
+        run = 0;
       }
     }
+  }
+
+  // One more zeroed cluster at the end of dir; the fixed root cannot grow.
+  auto grow(std::uint32_t dir) -> result<> {
+    if (dir == 0) {
+      return std::unexpected(Error::full);
+    }
+    auto last = dir;
+    for (;;) {
+      auto n = next(last);
+      if (not n) {
+        return std::unexpected(n.error());
+      }
+      if (*n == detail::eoc) {
+        break;
+      }
+      last = *n;
+    }
+    auto c = alloc(last);
+    if (not c) {
+      return std::unexpected(c.error());
+    }
+    return zero_cluster(*c);
+  }
+
+  // Whether an entry of dir but skip has the 8.3 name b.
+  auto taken(std::uint32_t dir, std::array<char, 11> const &b, std::uint32_t skip)
+    -> result<bool> {
+    for (std::uint32_t idx = 0;;) {
+      auto f = read_entry(dir, idx);
+      if (not f) {
+        return std::unexpected(f.error());
+      }
+      if (not *f) {
+        return false;
+      }
+      if ((**f).idx != skip &&
+          std::ranges::equal(b, std::span{&win[(**f).off], 11},
+                             [](char c, std::byte x) { return std::byte(static_cast<unsigned char>(c)) == x; })) {
+        return true;
+      }
+    }
+  }
+
+  // The 8.3 alias of a long name, as Windows makes it: the name upper cased,
+  // spaces and extra dots dropped, other characters '_'; and when that lost
+  // anything or is taken, "~N" at the end of the base until it is unique.
+  // shortcut: no hashed aliases (Windows' after ~4); ~N counts up to 999999.
+  auto alias(std::uint32_t dir, std::array<char16_t, 255> const &u, std::size_t n,
+             std::uint32_t skip) -> result<std::array<char, 11>> {
+    std::array<char, 11> b{};
+    b.fill(' ');
+    bool        lossy = false;
+    std::size_t s     = 0;
+    while (s < n && (u[s] == u'.' || u[s] == u' ')) {
+      ++s;
+      lossy = true;
+    }
+    std::size_t dot = n;
+    for (std::size_t i = n; i-- > s;) {
+      if (u[i] == u'.') {
+        dot = i;
+        break;
+      }
+    }
+    auto const put = [&](std::size_t from, std::size_t to, std::size_t at, std::size_t max) {
+      std::size_t k = 0;
+      for (auto i = from; i < to; ++i) {
+        auto const c = u[i];
+        if (c == u' ' || c == u'.') {
+          lossy = true;
+          continue;
+        }
+        if (k == max) {
+          lossy = true;
+          break;
+        }
+        char o = '_';
+        if (detail::sfn_char(c)) {
+          o = detail::upper(static_cast<char>(c));
+        } else {
+          lossy = true;
+        }
+        b[at + k++] = o;
+      }
+      return k;
+    };
+    auto nb = put(s, dot, 0, 8);
+    if (dot < n) {
+      put(dot + 1, n, 8, 3);
+    }
+    if (nb == 0) {
+      b[0]  = '_';
+      nb    = 1;
+      lossy = true;
+    }
+    if (not lossy) {
+      auto t = taken(dir, b, skip);
+      if (not t) {
+        return std::unexpected(t.error());
+      }
+      if (not *t) {
+        return b;
+      }
+    }
+    for (std::uint32_t k = 1; k <= 999'999; ++k) {
+      std::array<char, 8> tail{};
+      std::size_t         tl = 0;
+      for (auto x = k; x != 0; x /= 10) {
+        tail[tl++] = static_cast<char>('0' + x % 10);
+      }
+      tail[tl++] = '~';
+      auto const keep = std::min(nb, 8 - tl);
+      auto       c    = b;
+      for (std::size_t i = keep; i < 8; ++i) {
+        c[i] = i < keep + tl ? tail[keep + tl - 1 - i] : ' ';
+      }
+      auto t = taken(dir, c, skip);
+      if (not t) {
+        return std::unexpected(t.error());
+      }
+      if (not *t) {
+        return c;
+      }
+    }
+    return std::unexpected(Error::full);
   }
 
   // Marks entries [from, to) of dir free.
@@ -1184,16 +1532,16 @@ public:
   /// The next entry, or nullopt at the end.
   auto next() -> result<std::optional<entry>> {
     for (;;) {
-      auto f = v->read_entry(dir, idx);
+      entry e{};
+      auto  f = v->read_entry(dir, idx, &e);
       if (not f) {
         return std::unexpected(f.error());
       }
       if (not *f) {
         return std::nullopt;
       }
-      auto const n = (**f).e.name();
-      if (n != "." && n != "..") {
-        return (**f).e;
+      if (e.name() != "." && e.name() != "..") {
+        return e;
       }
     }
   }
