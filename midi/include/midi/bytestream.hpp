@@ -6,7 +6,7 @@
 /// @code
 /// midi::parser p{};                              // group 0
 /// for (auto b : bytes) p.push(b, [](midi::ump const &m) { ... });
-/// midi::encoder e{.running_status = true};
+/// midi::encoder e{true};                         // with running status
 /// e.encode(m, [](std::uint8_t b) { uart_put(b); });
 /// @endcode
 #include <midi/ump.hpp>
