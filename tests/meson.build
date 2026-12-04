@@ -4,6 +4,10 @@ if 'midi' in get_option('middlewares')
     test('midi', executable('midi_test', 'midi_test.cpp', dependencies: [midi_dep, ut_dep]))
 endif
 
+if 'usb' in get_option('middlewares')
+    test('usb', executable('usb_test', 'usb_test.cpp', dependencies: [usb_dep, ut_dep]))
+endif
+
 # fatfs in every name configuration, whatever the options say: 8.3 only,
 # LFN, LFN with UTF-8.
 if 'fatfs' in get_option('middlewares')

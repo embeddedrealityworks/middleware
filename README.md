@@ -1,13 +1,14 @@
 # middleware
 
 Header-only libraries on top of [hal](https://github.com/embeddedrealityworks/hal),
-picked with `-Dmiddlewares=` (default `fatfs,midi`):
+picked with `-Dmiddlewares=` (default all):
 
 - `fatfs`: FAT12/16/32 file system on any `hal::block_device`, timestamps from
   any clock with `now() -> hal::date_time` (`fatfs/include/fatfs/fatfs.hpp`).
 - `midi`: Universal MIDI Packet, the MIDI 1.0 byte stream (DIN) and USB-MIDI
   1.0 packets (`midi/include/midi/`).
-- `usb`: not there yet.
+- `usb`: USB device core (chapter 9) on any `hal::usb_controller`, polled,
+  and a class-compliant USB-MIDI 1.0 class (`usb/include/usb/`).
 
 ## fatfs name options
 
