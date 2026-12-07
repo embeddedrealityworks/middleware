@@ -18,16 +18,23 @@
 /// open its endpoints, `reset()`, `on_out(ctrl, ep)`, `on_in(ctrl, ep)` and
 /// `service(ctrl)` (called on every task()).
 ///
-/// shortcut: no class requests, no SET_FEATURE(remote wakeup), and halt is
-/// acked but not tracked (GET_STATUS says 0); add them for a class that needs
-/// them (CDC needs class requests).
+/// A class that takes class requests (CDC) also has
+/// `class_request(setup, data) -> bool`: false stalls. data is the data
+/// stage: for a host-to-device request what came (one EP0 packet at most),
+/// for device-to-host the class points it at its reply.
+///
+/// shortcut: no SET_FEATURE(remote wakeup), and halt is acked but not
+/// tracked (GET_STATUS says 0); class OUT data stages up to one packet.
 #include <hal/usb.hpp>
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <utility>
 
 namespace erworks::usb {
 
@@ -104,6 +111,7 @@ private:
       config  = 0;
       address = 0;
       tx      = {};
+      out_setup.reset();
       fn.reset();
       break;
     case hal::usb_event::setup: on_setup(); break;
@@ -117,7 +125,10 @@ private:
     case hal::usb_event::out:
       if (e.ep == 0) {
         std::array<std::uint8_t, ep0_size> b{};
-        ctrl.read(0, b); // the status stage of an IN transfer; nothing to keep
+        auto const n = ctrl.read(0, b); // else the status stage of an IN transfer
+        if (auto const s = std::exchange(out_setup, std::nullopt)) {
+          on_class_out(*s, std::span{b}.first(n));
+        }
       } else {
         fn.on_out(ctrl, e.ep);
       }
@@ -135,7 +146,7 @@ private:
     auto const s = setup_packet::from(b);
     tx           = {};
     if ((s.type & 0x60U) != 0) { // class or vendor
-      ctrl.stall(0, true);
+      on_class_setup(s);
       return;
     }
     switch (s.request) {
@@ -192,6 +203,41 @@ private:
       }
       break;
     default: break;
+    }
+    ctrl.stall(0, true);
+  }
+
+  static constexpr bool has_class_requests =
+    requires(Fn &f, setup_packet const &p, std::span<std::uint8_t const> &d) {
+      { f.class_request(p, d) } -> std::same_as<bool>;
+    };
+
+  /// A class request: no data or IN now; an OUT data stage waits for EP0 OUT.
+  void on_class_setup(setup_packet const &s) {
+    if constexpr (has_class_requests) {
+      if ((s.type & 0x60U) == 0x20U) {
+        if ((s.type & 0x80U) == 0 and s.length > 0) {
+          if (s.length <= ep0_size) {
+            out_setup = s;
+            return;
+          }
+        } else if (std::span<std::uint8_t const> d{}; fn.class_request(s, d)) {
+          if ((s.type & 0x80U) != 0) {
+            tx = d;
+            return reply(s.length);
+          }
+          return status();
+        }
+      }
+    }
+    ctrl.stall(0, true);
+  }
+
+  void on_class_out(setup_packet const &s, std::span<std::uint8_t const> d) {
+    if constexpr (has_class_requests) {
+      if (d.size() == s.length and fn.class_request(s, d)) {
+        return status();
+      }
     }
     ctrl.stall(0, true);
   }
@@ -292,6 +338,7 @@ private:
   std::array<std::uint8_t, 2 + 2 * 126> scratch{};
   std::uint8_t                         config  = 0;
   std::uint8_t                         address = 0;
+  std::optional<setup_packet>          out_setup{}; ///< A class OUT request awaiting its data.
   bool                                 zlp       = false;
   bool                                 in_status = false;
 };

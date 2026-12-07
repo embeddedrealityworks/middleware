@@ -31,3 +31,10 @@ if 'fatfs' in get_option('middlewares')
         endif
     endforeach
 endif
+
+if 'fwupdate' in get_option('middlewares')
+    test('fwupdate', executable('fwupdate_test', 'fwupdate_test.cpp',
+                                dependencies: [fwupdate_dep, ut_dep]))
+    test('fwupdate_tool', find_program('python3'),
+         args: files('../fwupdate/tools/fwupdate_tool_test.py'))
+endif

@@ -1,5 +1,7 @@
 // Host tests of usb/: the USB-MIDI descriptors against the spec's Appendix
-// B, enumeration on a fake controller playing the host, MIDI both ways.
+// B, enumeration on a fake controller playing the host, MIDI both ways; CDC
+// ACM class requests (with an OUT data stage), DTR and bytes both ways.
+#include <usb/cdc.hpp>
 #include <usb/device.hpp>
 #include <usb/midi.hpp>
 
@@ -72,7 +74,7 @@ auto setup(std::uint8_t type, std::uint8_t req, std::uint16_t value, std::uint16
 
 // A control read as the host does it: SETUP, IN packets until a short one or
 // wLength, then the status OUT. Empty and stalled = true on a stall.
-auto control_in(midi_device &d, bytes const &s) -> bytes {
+auto control_in(auto &d, bytes const &s) -> bytes {
   auto &c   = d.controller();
   c.stalled = false;
   c.in[0x80].clear();
@@ -98,7 +100,7 @@ auto control_in(midi_device &d, bytes const &s) -> bytes {
 
 // A no-data control write: SETUP, then the device's zero-length IN goes out.
 // True when the device acked it.
-auto control_out(midi_device &d, bytes const &s) -> bool {
+auto control_out(auto &d, bytes const &s) -> bool {
   auto &c   = d.controller();
   c.stalled = false;
   c.in[0x80].clear();
@@ -113,7 +115,7 @@ auto control_out(midi_device &d, bytes const &s) -> bool {
   return true;
 }
 
-auto enumerate(midi_device &d) {
+auto enumerate(auto &d) {
   d.controller().events.push_back({hal::usb_event::reset, 0});
   d.task();
   control_out(d, setup(0x00, 5, 7, 0, 0));
@@ -136,6 +138,30 @@ bytes const appendix_b{
   0x09, 0x05, 0x81, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00,       // bulk IN
   0x05, 0x25, 0x01, 0x01, 0x03,                               // CS bulk IN
 };
+using cdc_device = usb::device<fake, usb::cdc>;
+
+// A control write with a data stage: SETUP, the data OUT, then the device's
+// zero-length IN. True when the device acked it.
+auto control_out_data(cdc_device &d, bytes const &s, bytes const &data) -> bool {
+  auto &c   = d.controller();
+  c.stalled = false;
+  c.in[0x80].clear();
+  c.out[0].push_back(s);
+  c.events.push_back({hal::usb_event::setup, 0});
+  d.task();
+  c.out[0].push_back(data);
+  c.events.push_back({hal::usb_event::out, 0});
+  d.task();
+  return not c.stalled and c.in[0x80].size() == 1 and c.in[0x80][0].empty();
+}
+
+struct no_clock : hal::clock_base {
+  [[nodiscard]] auto now() const -> hal::milliseconds {
+    static std::uint32_t t = 0;
+    return t++ * mp_units::si::milli<mp_units::si::second>;
+  }
+};
+static_assert(hal::usb_serial<usb::cdc_serial<fake, no_clock>>);
 } // namespace
 
 int main() {
@@ -306,5 +332,49 @@ int main() {
     midi::ump u{};
     expect(d.function().receive(u) and u.group() == 1_u);
     expect(not d.function().receive(u));
+  };
+  "cdc: descriptor length, class requests, DTR"_test = [] {
+    static_assert(usb::cdc::config_descriptor[2] == usb::cdc::config_descriptor.size());
+    cdc_device d;
+    enumerate(d);
+    expect(d.configured());
+    expect(d.controller().opened.at(0x82) == 8_u and d.controller().opened.at(0x81) == 64_u);
+    bytes const coding{0x00, 0x96, 0x00, 0x00, 0, 0, 8}; // 38400 8N1
+    expect(control_out_data(d, setup(0x21, 0x20, 0, 0, 7), coding));
+    expect(control_in(d, setup(0xA1, 0x21, 0, 0, 7)) == coding);
+    expect(not d.function().connected());
+    expect(control_out(d, setup(0x21, 0x22, 3, 0, 0))); // DTR and RTS
+    expect(d.function().connected());
+    expect(control_out(d, setup(0x21, 0x22, 0, 0, 0)));
+    expect(not d.function().connected());
+    expect(not control_out(d, setup(0x21, 0x7F, 0, 0, 0))); // unknown: stalled
+    expect(not control_out_data(d, setup(0x21, 0x20, 0, 0, 7), {1, 2, 3})); // short
+  };
+
+  "cdc: bytes both ways, IN packets always short"_test = [] {
+    cdc_device d;
+    enumerate(d);
+    auto &c = d.controller();
+    c.out[0x01].push_back({'h', 'i'});
+    c.events.push_back({hal::usb_event::out, 0x01});
+    d.task();
+    std::array<std::uint8_t, 8> got{};
+    expect(d.function().receive(got) == 2_u and got[0] == 'h');
+    bytes big(100, 0x55);
+    expect(d.function().send(big) == 100_u);
+    d.task();
+    c.events.push_back({hal::usb_event::in, 0x81});
+    d.task();
+    expect(c.in[0x81].size() == 2_u);
+    expect(c.in[0x81][0].size() == 63_u and c.in[0x81][1].size() == 37_u);
+    c.events.push_back({hal::usb_event::in, 0x81});
+    d.task();
+    expect(d.function().flushed());
+  };
+
+  "midi still stalls class requests"_test = [] {
+    midi_device d;
+    enumerate(d);
+    expect(not control_out(d, setup(0x21, 0x22, 1, 0, 0)));
   };
 }

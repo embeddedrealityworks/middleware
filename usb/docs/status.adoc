@@ -25,7 +25,8 @@ host:
 === Not yet
 
 * USB-MIDI 2.0 (alternate setting 1 with group terminal blocks).
-* Class requests, so no CDC; `hal::usb_serial` has no implementation yet.
+* Class OUT data stages longer than one EP0 packet (CDC needs 7 bytes).
+* CDC: no IAD, so Windows may not load usbser; no serial-state notifications.
 * Remote wakeup; endpoint halt is acknowledged but not kept (GET_STATUS says
   0).
 * String descriptors are ASCII, up to 126 characters.
