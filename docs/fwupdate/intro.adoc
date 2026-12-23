@@ -1,0 +1,81 @@
+== Use
+
+An update has two halves:
+
+. The app *stages* a new image into a slot of any `hal::flash_memory`: the
+  MCU's own spare flash, or an external chip (W25Qxx over SPI, an I2C EEPROM).
+  The image comes from the host over a link (`receive`) or from a file on an
+  SD card (`load`). Either way the slot is CRC-checked before the call
+  returns, and the app then resets.
+. The *bootloader* (at the start of flash, the app linked behind it) checks
+  the stage, copies it into the app slot, re-checks the copy and erases the
+  stage's first block (`install`). Then it starts the app.
+
+[source]
+----
+#include <fwupdate/fwupdate.hpp>
+#include <fwupdate/link.hpp>
+
+fwupdate::slot stage{mcu::flash{}, 256 * 1024, 256 * 1024};   // F411 sectors 6-7
+fwupdate::serial_link<decltype(vcp)> link{vcp};
+if (fwupdate::receive(link, stage, 2000 * ms)) {
+  chip::reset();
+}
+
+// bootloader
+fwupdate::slot app{mcu::flash{}, 16 * 1024, 240 * 1024};      // sectors 1-5
+(void)fwupdate::install(stage, app, mcu::crc{});
+----
+
+Links: `serial_link` (a UART), `cdc_link` (USB CDC), `can_link` (a byte
+stream in frames on two ids). Anything with `send(bytes, t)` and
+`read(bytes, t)` is a `byte_link`. `load` takes anything with
+`read(span<byte>) -> expected<size_t, E>`, such as a fatfs `file`.
+
+== Image
+
+A 32-byte header, then the payload (the app's `.bin`, from its vector table
+on), padded with 0xFF to whole words. All fields are little-endian.
+
+[cols="1,1,3"]
+|===
+|Offset |Size |Field
+
+|0 |4 |magic `ERFW` (0x57465245)
+|4 |2 |header version, 1
+|6 |2 |flags, 0
+|8 |4 |firmware version
+|12 |4 |payload bytes
+|16 |4 |payload CRC
+|20 |8 |reserved (a signature later), 0
+|28 |4 |CRC of bytes 0-27
+|===
+
+The CRC is the STM32 CRC unit's: poly 0x04C11DB7, init 0xFFFFFFFF, over
+little-endian 32-bit words MSB first, no reflection, no final XOR (the word
+0x12345678 gives 0xDF8A8A2B). `soft_crc` computes it anywhere, and the
+hardware unit (`hal::crc_unit`) can be passed instead.
+
+== Protocol
+
+The device only answers: ACK (0x06) or NAK (0x15).
+
+. Host: the header. Device: ACK, or NAK (bad header CRC, unknown layout, too
+  big for the slot) and stops.
+. For each chunk of up to 256 payload bytes, host: the bytes, then their
+  CRC (u32). Device: ACK once the chunk is in flash, or NAK for a bad CRC. The
+  host resends the chunk; the third bad copy ends the transfer.
+. After the last chunk the device writes the header and verifies the slot:
+  ACK or NAK.
+
+Every read waits at most the timeout given to `receive`. The header is
+written last, so a transfer cut short never leaves a valid-looking stage.
+
+== Power loss
+
+`install` erases the stage only after the copy has been checked, so power
+lost at any point leaves a valid stage and the next boot installs again. The
+test cuts power after every flash call of an install and checks this.
+
+Slots must start and end on erase-block boundaries: the first write into a
+block erases all of it.

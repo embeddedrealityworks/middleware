@@ -1,0 +1,79 @@
+== FAT file system
+
+A FAT12/16/32 file system on any `hal::block_device` (an SD card, a flash
+chip, a RAM disk), in one header: `fatfs/include/fatfs/fatfs.hpp`, namespace
+`erworks::fatfs`. No heap; a volume is its 512-byte sector window and a few
+fields (564 bytes).
+
+=== Usage
+
+[source, meson]
+----
+middleware_dep = subproject('middleware').get_variable('middleware_dep')
+----
+
+[source, cpp]
+----
+#include <fatfs/fatfs.hpp>
+namespace fatfs = erworks::fatfs;
+
+fatfs::volume<sd_card, rtc> v{};               // rtc: timestamps; leave out for 1980-01-01
+if (auto r = v.mount(); not r) { /* r.error(): fatfs::Error */ }
+
+auto f = v.open("/LOG/DATA.TXT", fatfs::mode::append);
+f->write(std::as_bytes(std::span{"hello\n", 6}));
+f->close();                                    // size and time into the entry
+
+for (auto d = v.open_dir("/LOG"); auto e = d->next();) {
+  if (not *e) break;                           // end of directory
+  log((*e)->name(), (*e)->size, (*e)->modified);
+}
+----
+
+Paths are `/` separated, from the root, and matched without regard to ASCII
+case against the long name or the 8.3 name.
+
+=== API
+
+`volume<Dev, Clock>`::
+`Dev` is a `hal::block_device`. `Clock` is any type with
+`now() -> hal::date_time`, such as a `hal::real_time_clock`; the default,
+`no_clock`, stamps 1980-01-01 00:00. The constructor takes the device, the
+clock and the I/O timeout (1 s).
+
+[cols="1,3"]
+|===
+| `mount()` | Reads the MBR (first partition) or a partition-less volume, checks the boot sector, picks FAT12/16/32 by cluster count.
+| `open(path, mode)` | A `file`. `read`: must exist. `write`: created or cut to 0. `append`: created if missing, writes at the end. `update`: must exist, read and write from the start.
+| `open_dir(path)` | A `dir_reader`; `next()` gives `std::optional<entry>`, empty at the end. `.` and `..` are skipped.
+| `stat(path)` | The `entry`: name, attributes, size, first cluster, modified time.
+| `mkdir(path)` | A directory with `.` and `..`.
+| `remove(path)` | A file, or an empty directory (`not_empty` otherwise).
+| `rename(path, new_name)` | Within its directory. With LFN, a case-only change is allowed.
+| `flush()` | Writes the window if dirty. `file::close()` and `sync()` call it.
+| `type()`, `clusters()`, `cluster_bytes()` | What `mount()` found.
+|===
+
+`file` has `read(span)`, `write(span)`, `seek(pos)`, `size()`, `tell()`,
+`sync()` and `close()`. A file holds a pointer to its volume: keep the volume
+alive and don't move it.
+
+`format(dev)` writes an MBR with one partition at 1 MiB: FAT16 below 512 MiB,
+FAT32 above, cluster sizes from Microsoft's fatgen103. Everything on the
+device is lost. `too_small` below about 5 MiB.
+
+Every call returns `fatfs::result<T>` (`std::expected<T, fatfs::Error>`):
+
+[cols="1,3"]
+|===
+| `io` | The block device failed.
+| `not_fat` | No FAT volume on the device.
+| `corrupt` | A cluster chain or a field out of range.
+| `not_found`, `exists` | No such path; the name is taken.
+| `full` | No free cluster, or the fixed FAT12/16 root directory is full.
+| `invalid_name` | Empty, a bad character, too long, or not 8.3 in an 8.3 build.
+| `not_dir`, `is_dir` | A path component is a file; a file call on a directory.
+| `not_empty` | Removing a directory with entries.
+| `denied` | Writing a file opened with `mode::read`.
+| `too_small` | `format()` on a device too small for FAT16.
+|===

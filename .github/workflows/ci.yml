@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: LLVM ${{ matrix.llvm }}
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: [21, 22, 23]
+    env:
+      LLVM: ${{ matrix.llvm }}
+      CC: clang
+      CXX: clang++
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+
+      - &meson
+        name: Install meson, clone subprojects over HTTPS
+        run: |
+          sudo pip install --break-system-packages --upgrade meson ninja
+          git config --global url."https://github.com/".insteadOf git@github.com:
+
+      - &llvm
+        name: Install native LLVM
+        run: |
+          V=$LLVM
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+          sudo bash "$RUNNER_TEMP/llvm.sh" "$V" all
+
+          # The runner image registers these as masters, which can't become slaves.
+          for t in clang clang++ clang-format clang-tidy run-clang-tidy llvm-config; do
+            sudo update-alternatives --remove-all "$t" 2>/dev/null || true
+          done
+          slaves() { for t in "$@"; do echo "--slave /usr/bin/$t $t /usr/bin/$t-$V"; done; }
+          sudo update-alternatives \
+            --install /usr/bin/llvm-config llvm-config "/usr/bin/llvm-config-$V" 100 \
+            $(slaves llvm-{addr2line,ar,as,cov,cxxfilt,dis,dwarfdump,link,nm,objcopy,objdump,profdata,ranlib,readelf,readobj,size,strings,strip,symbolizer})
+          sudo update-alternatives \
+            --install /usr/bin/clang clang "/usr/bin/clang-$V" 100 \
+            $(slaves clang++ clang-cpp clang-format clang-tidy clangd run-clang-tidy ld.lld lld lldb)
+          for t in clang clang++ ld.lld llvm-ar; do
+            "$t" --version | grep -E "(version|LLD) $V\."
+          done
+
+      # The fatfs_tools tests need mkfs.fat and fsck.fat.
+      - name: Install dosfstools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dosfstools
+
+      - name: Configure
+        run: meson setup build -Ddocs=false
+      - name: Build
+        run: meson compile -C build
+      - name: Test
+        run: meson test -C build --print-errorlogs
+
+  docs:
+    runs-on: ubuntu-26.04
+    env:
+      LLVM: 23
+      CC: clang
+      CXX: clang++
+      DOXYGEN: 1.18.0
+      DOXYGEN_SHA256: 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
+    steps:
+      - *checkout
+      - *meson
+      - *llvm
+
+      - name: Install Doxygen, Asciidoctor and Graphviz
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/doxygen.tar.gz" \
+            "https://github.com/doxygen/doxygen/releases/download/Release_${DOXYGEN//./_}/doxygen-$DOXYGEN.linux.bin.tar.gz"
+          echo "$DOXYGEN_SHA256  $RUNNER_TEMP/doxygen.tar.gz" | sha256sum -c
+          sudo mkdir -p /opt/doxygen
+          sudo tar -xf "$RUNNER_TEMP/doxygen.tar.gz" -C /opt/doxygen --strip-components=1
+          echo /opt/doxygen/bin >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y graphviz
+          sudo gem install --no-document asciidoctor asciidoctor-diagram rouge
+
+      - name: Configure
+        run: meson setup build -Dtests=false
+      - name: Build
+        run: ninja -C build docs/manual docs/reference
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docs
+          path: |
+            build/docs/manual/
+            build/docs/reference/
+          if-no-files-found: error

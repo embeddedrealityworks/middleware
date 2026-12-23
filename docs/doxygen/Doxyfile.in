@@ -1,0 +1,46 @@
+# Only what differs from Doxygen's defaults.
+PROJECT_NAME           = @PROJECT_NAME@
+PROJECT_NUMBER         = @PROJECT_VERSION@
+OUTPUT_DIRECTORY       = @OUTPUT_DIR@
+HTML_OUTPUT            = reference
+INPUT                  = @SOURCE_ROOT@/fatfs/include \
+                         @SOURCE_ROOT@/fwupdate/include \
+                         @SOURCE_ROOT@/midi/include \
+                         @SOURCE_ROOT@/usb/include \
+                         @DOXYGEN_DIR@/mainpage.md
+STRIP_FROM_PATH        = @SOURCE_ROOT@/fatfs/include \
+                         @SOURCE_ROOT@/fwupdate/include \
+                         @SOURCE_ROOT@/midi/include \
+                         @SOURCE_ROOT@/usb/include
+RECURSIVE              = YES
+EXCLUDE_SYMBOLS        = *::detail
+JAVADOC_AUTOBRIEF      = YES
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO
+# `self` is never documented.
+WARN_IF_INCOMPLETE_DOC = NO
+GENERATE_LATEX         = NO
+
+# One page per header (@defgroup) with everything on it.
+INLINE_GROUPED_CLASSES = YES
+INLINE_SIMPLE_STRUCTS  = YES
+HIDE_SCOPE_NAMES       = YES
+HIDE_UNDOC_CLASSES     = YES
+SORT_MEMBER_DOCS       = NO
+SHOW_FILES             = NO
+SHOW_NAMESPACES        = NO
+SHOW_INCLUDE_FILES     = NO
+VERBATIM_HEADERS       = NO
+HAVE_DOT               = NO
+CLASS_GRAPH            = NO
+
+# Layout and styles are hal's.
+LAYOUT_FILE            = @HAL_DOXYGEN_DIR@/layout.xml
+# The layout lists only what we change.
+WARN_LAYOUT_FILE       = NO
+GENERATE_TREEVIEW      = YES
+TREEVIEW_WIDTH         = 335
+HTML_COLORSTYLE        = LIGHT
+HTML_EXTRA_STYLESHEET  = @HAL_DOXYGEN_DIR@/doxygen-awesome.css \
+                         @HAL_DOXYGEN_DIR@/doxygen-awesome-sidebar-only.css \
+                         @HAL_DOXYGEN_DIR@/asciidoctor.css

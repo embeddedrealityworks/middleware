@@ -1,0 +1,45 @@
+= Middleware
+:source-highlighter: rouge
+:rouge-style: base16.solarized
+:source-language: c++
+:toc: left
+
+Header-only libraries on top of hal, one chapter each.
+
+== fatfs
+
+include::fatfs/intro.adoc[leveloffset=+1]
+
+include::fatfs/names.adoc[leveloffset=+1]
+
+include::fatfs/design.adoc[leveloffset=+1]
+
+include::fatfs/status.adoc[leveloffset=+1]
+
+== fwupdate
+
+include::fwupdate/intro.adoc[leveloffset=+1]
+
+include::fwupdate/status.adoc[leveloffset=+1]
+
+== midi
+
+include::midi/intro.adoc[leveloffset=+1]
+
+include::midi/transports.adoc[leveloffset=+1]
+
+include::midi/status.adoc[leveloffset=+1]
+
+== usb
+
+include::usb/intro.adoc[leveloffset=+1]
+
+include::usb/design.adoc[leveloffset=+1]
+
+include::usb/status.adoc[leveloffset=+1]
+
+ifdef::api[]
+== API reference
+
+The link:{api}/index.html[API reference] is generated from the headers.
+endif::[]

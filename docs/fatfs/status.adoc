@@ -1,0 +1,28 @@
+== Status
+
+Done and host-tested; not yet run on a board (no SD card driver in
+`stm32hal` yet).
+
+=== Tests
+
+`tests/fatfs_test.cpp` runs on a sparse RAM disk, built three times (8.3,
+LFN, LFN + UTF-8) whatever the options say:
+
+* read, write, seek and remount on FAT16; append, update, truncate;
+* directories, a full 512-entry root, filling the volume to `full`;
+* FAT32 root growth and chains across FAT sectors, a hand-made FAT12 floppy;
+* long names read and written, aliases, the 255 limit, UTF-8 and surrogate
+  pairs, invalid UTF-8, timestamps from a test clock, corrupt volumes.
+
+`tests/fatfs_tools_test.cpp` runs when dosfstools is installed: images from
+`mkfs.fat` (FAT12, FAT16, FAT32) and from `format()`, changed by the library,
+must pass `fsck.fat -n` after every step, and fsck must list the paths
+written (long names with their aliases).
+
+=== Limits
+
+* Matching ignores ASCII case only: "É" and "é" are two names (no Windows
+  upcase table).
+* Aliases count `~1` upward; Windows' hashed aliases after `~4` are not made.
+* One sector per transfer; no multi-block reads or writes.
+* No exFAT, no FAT12 `format()`, no sector sizes other than 512.

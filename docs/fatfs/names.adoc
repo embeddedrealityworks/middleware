@@ -1,0 +1,59 @@
+[#names]
+== Long names and UTF-8
+
+Long file names and UTF-8 cost flash and stack, so they are build options:
+
+[cols="2,3"]
+|===
+| Option | Names
+
+| (default)
+| 8.3 only, ASCII. Long-name entries a PC made are still deleted with their
+file, and the file is found by its 8.3 alias (`LONGFI~1.TXT`).
+
+| `-Dfatfs_lfn=true`
+| Long names read and written, up to 255 characters, ASCII. Each gets a
+Windows-style `NAME~N` alias; the alias opens the file too. Non-ASCII
+characters read as `?`.
+
+| `-Dfatfs_lfn=true -Dfatfs_utf8=true`
+| Long names in and out as UTF-8, any Unicode character (4-byte ones as
+UTF-16 surrogate pairs on disk). Invalid UTF-8 is `invalid_name`.
+|===
+
+From a superproject:
+
+[source, meson]
+----
+subproject('middleware', default_options: {'fatfs_lfn': true, 'fatfs_utf8': true})
+----
+
+Without meson, compile with `-DERWORKS_FATFS_LFN=1 -DERWORKS_FATFS_UTF8=1`.
+`fatfs_utf8` without `fatfs_lfn` is a configure error (and a
+`static_assert`).
+
+=== What they cost
+
+Cortex-M3 (the NUCLEO-F103RB app's flags: clang, `-Os`), for a program that
+mounts, appends, reads, seeks, lists a directory, makes and removes a
+directory, renames and stats; everything but `format()`, which doesn't depend
+on the options:
+
+[cols="1,2,1,2"]
+|===
+| | Flash (code + constants) | `fatfs::entry` | Stack, deepest call
+
+| 8.3 | 8.3 KB | 36 B | 0.5 KB
+| LFN | 10.1 KB (+1.9 KB) | 280 B | 1.8 KB
+| LFN + UTF-8 | 10.6 KB (+2.3 KB) | 792 B | 1.8 KB
+|===
+
+* `fatfs::volume` is 564 B in all three.
+* Stack is the library's frames summed along the deepest call path, from
+  `-fstack-usage`; the deepest are opening a file and creating a long-named
+  one. Measured on the host build of the code, not on a board.
+* Your code adds the `entry` objects it holds, for example while listing.
+
+Most of the long-name stack is one name's 255 UTF-16 units (510 B) plus the
+`entry` they become. Leave the options off on parts with little RAM, such as
+an F103 with 20 KB.
