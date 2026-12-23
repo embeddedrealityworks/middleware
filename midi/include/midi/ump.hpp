@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup ump Universal MIDI Packet
 /// The Universal MIDI Packet (UMP, M2-104-UM): the one message type every
 /// transport here converts to and from. MIDI 1.0 messages are MT 1 (system),
 /// 2 (channel voice) and 3 (SysEx7); MIDI 2.0 channel voice is MT 4, so MIDI
@@ -21,6 +21,8 @@
 #include <cstdint>
 
 namespace erworks::midi {
+/// @addtogroup ump
+/// @{
 
 /// Message type: the top nibble of word 0.
 enum class mt : std::uint8_t {
@@ -81,6 +83,9 @@ constexpr auto noop(std::uint8_t group = 0) -> ump {
 /// MT 1 (system) and MT 2 (MIDI 1.0 channel voice): a MIDI 1.0 message as
 /// its status and up to two data bytes.
 namespace midi1 {
+  /// @addtogroup ump
+  /// @{
+
 /// Any MIDI 1.0 message but SysEx; the type follows from the status.
 constexpr auto message(std::uint8_t group, std::uint8_t status,
                        std::uint8_t d1 = 0, std::uint8_t d2 = 0) -> ump {
@@ -109,10 +114,14 @@ constexpr auto pitch_bend(std::uint8_t group, std::uint8_t ch,
 }
 constexpr auto data1(ump const &m) -> std::uint8_t { return (m.w[0] >> 8U) & 0x7FU; }
 constexpr auto data2(ump const &m) -> std::uint8_t { return m.w[0] & 0x7FU; }
+  /// @}
 } // namespace midi1
 
 /// MT 3: SysEx7, up to 6 data bytes per packet.
 namespace sysex7 {
+  /// @addtogroup ump
+  /// @{
+
 /// A packet of status s with bytes (at most 6, each 7-bit).
 constexpr auto packet(std::uint8_t group, sysex s, std::uint8_t const *bytes,
                       std::size_t n) -> ump {
@@ -139,11 +148,15 @@ constexpr auto byte(ump const &m, std::size_t i) -> std::uint8_t {
   return i < 2 ? (m.w[0] >> (8U * (1 - i))) & 0xFFU
                : (m.w[1] >> (8U * (5 - i))) & 0xFFU;
 }
+  /// @}
 } // namespace sysex7
 
 /// MT 4: MIDI 2.0 channel voice. Word 0: opcode, channel, then a 16-bit
 /// index (note and attribute type, or a controller); word 1: 32-bit data.
 namespace midi2 {
+  /// @addtogroup ump
+  /// @{
+
 /// Opcodes (word 0 bits 23..20).
 enum class op : std::uint8_t {
   reg_per_note_ctl    = 0x0,
@@ -221,6 +234,8 @@ constexpr auto attribute_type(ump const &m) -> std::uint8_t { return m.w[0] & 0x
 constexpr auto velocity(ump const &m) -> std::uint16_t { return m.w[1] >> 16U; }
 constexpr auto attribute(ump const &m) -> std::uint16_t { return m.w[1] & 0xFFFFU; }
 constexpr auto data(ump const &m) -> std::uint32_t { return m.w[1]; }
+  /// @}
 } // namespace midi2
 
+/// @}
 } // namespace erworks::midi

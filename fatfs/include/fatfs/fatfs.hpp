@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup fatfs fatfs
 /// FAT12/16/32 file system on a hal::block_device: mount, files (read,
 /// write, seek), directories (list, mkdir, remove, rename in place) and
 /// format. One 512-byte sector window per volume; no heap.
@@ -61,15 +61,20 @@
 #endif
 
 namespace erworks::fatfs {
+/// @addtogroup fatfs
+/// @{
 
 /// The build options.
 namespace config {
+  /// @addtogroup fatfs
+  /// @{
 inline constexpr bool lfn  = ERWORKS_FATFS_LFN != 0;  ///< Long names read and written.
 inline constexpr bool utf8 = ERWORKS_FATFS_UTF8 != 0; ///< Names are UTF-8.
 static_assert(lfn || not utf8, "fatfs: utf8 needs lfn");
 /// Bytes a name can take: 8.3 with its dot, 255 ASCII characters, or 255
 /// UTF-16 units as UTF-8 (3 bytes each at most; a pair makes 4).
 inline constexpr std::size_t name_max = lfn ? (utf8 ? 765 : 255) : 12;
+  /// @}
 } // namespace config
 
 /// What went wrong.
@@ -101,6 +106,8 @@ enum class mode : std::uint8_t {
 
 /// Directory entry attributes.
 namespace attr {
+  /// @addtogroup fatfs
+  /// @{
 inline constexpr std::uint8_t read_only = 0x01;
 inline constexpr std::uint8_t hidden    = 0x02;
 inline constexpr std::uint8_t system    = 0x04;
@@ -108,6 +115,7 @@ inline constexpr std::uint8_t volume_id = 0x08;
 inline constexpr std::uint8_t directory = 0x10;
 inline constexpr std::uint8_t archive   = 0x20;
 inline constexpr std::uint8_t lfn       = 0x0F;
+  /// @}
 } // namespace attr
 
 /// One directory entry as listed.
@@ -1699,4 +1707,5 @@ auto format(Dev const &dev,
   return {};
 }
 
+/// @}
 } // namespace erworks::fatfs

@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup link Firmware update links
 /// fwupdate::byte_link over the hal transports: a UART (serial_base), a USB
 /// CDC port (usb_serial) and a CAN controller (can_bus).
 ///
@@ -19,6 +19,8 @@
 #include <span>
 
 namespace erworks::fwupdate {
+/// @addtogroup link
+/// @{
 
 namespace detail {
   inline auto as_u8(std::span<std::byte> b) -> std::span<std::uint8_t> {
@@ -118,4 +120,5 @@ struct can_link {
   }
 };
 
+/// @}
 } // namespace erworks::fwupdate

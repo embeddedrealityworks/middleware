@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup device USB device core
 /// USB device core (USB 2.0 chapter 9) on a hal::usb_controller: enumeration
 /// on EP0, then the class (e.g. usb::midi) gets its endpoints' events.
 ///
@@ -37,6 +37,8 @@
 #include <utility>
 
 namespace erworks::usb {
+/// @addtogroup device
+/// @{
 
 /// The 8-byte SETUP packet.
 struct setup_packet {
@@ -55,6 +57,8 @@ struct setup_packet {
 
 /// Standard requests (USB 2.0 table 9-4).
 namespace request {
+  /// @addtogroup device
+  /// @{
   inline constexpr std::uint8_t get_status        = 0;
   inline constexpr std::uint8_t clear_feature     = 1;
   inline constexpr std::uint8_t set_feature       = 3;
@@ -64,6 +68,7 @@ namespace request {
   inline constexpr std::uint8_t set_configuration = 9;
   inline constexpr std::uint8_t get_interface     = 10;
   inline constexpr std::uint8_t set_interface     = 11;
+  /// @}
 } // namespace request
 
 inline constexpr std::uint16_t ep0_size = 64; ///< EP0 max packet.
@@ -343,4 +348,5 @@ private:
   bool                                 in_status = false;
 };
 
+/// @}
 } // namespace erworks::usb

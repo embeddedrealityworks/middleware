@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup fwupdate Firmware update
 /// Firmware update: an image (32-byte header + payload) is staged into a slot
 /// of any hal::flash_memory (internal flash, W25Qxx, ...), checked by CRC
 /// there, and installed into the app slot by the bootloader.
@@ -39,6 +39,8 @@
 #include <span>
 
 namespace erworks::fwupdate {
+/// @addtogroup fwupdate
+/// @{
 
 namespace hal = erworks::hal;
 using hal::Error;
@@ -429,4 +431,5 @@ auto install(slot<S> const &stage, slot<A> const &app, Crc const &c = Crc{},
   return h;
 }
 
+/// @}
 } // namespace erworks::fwupdate

@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup midi USB MIDI class
 /// USB-MIDI 1.0 device class (USB Device Class Definition for MIDI Devices
 /// 1.0): an Audio Control interface and a MIDI Streaming interface with
 /// Cables ports each way, on bulk endpoints 0x01 (OUT) and 0x81 (IN). Class
@@ -20,6 +20,8 @@
 #include <cstdint>
 
 namespace erworks::usb {
+/// @addtogroup midi
+/// @{
 
 namespace detail {
   /// Single-producer single-consumer ring, single-threaded (polled stack).
@@ -180,4 +182,5 @@ private:
   bool on = false, busy = false, pending_out = false;
 };
 
+/// @}
 } // namespace erworks::usb

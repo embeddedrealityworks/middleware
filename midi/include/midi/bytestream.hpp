@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup bytestream MIDI byte stream
 /// MIDI 1.0 byte stream (DIN, UART at 31250 baud) to and from UMP.
 ///
 /// @code
@@ -16,6 +16,8 @@
 #include <cstdint>
 
 namespace erworks::midi {
+/// @addtogroup bytestream
+/// @{
 
 /// Data bytes after a status byte, or -1 for none defined (F4, F5, F9, FD,
 /// and F0/F7, which are handled as SysEx).
@@ -189,4 +191,5 @@ private:
   std::uint8_t last = 0;
 };
 
+/// @}
 } // namespace erworks::midi

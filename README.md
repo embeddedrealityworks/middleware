@@ -15,12 +15,12 @@ picked with `-Dmiddlewares=` (default all):
 
 ## Documentation
 
-Each part has an AsciiDoc manual in `<part>/docs/` (usage, design, status):
-[fatfs](fatfs/docs/index.adoc), [fwupdate](fwupdate/docs/index.adoc), [midi](midi/docs/index.adoc),
-[usb](usb/docs/index.adoc). With asciidoctor installed, `ninja -C build docs`
-renders them to HTML in `build/<part>/docs/manual/`, and with doxygen the API
-reference from the headers' comments to `build/<part>/docs/html/`. fatfs's long name and
-UTF-8 options, and what they cost, are in [its manual](fatfs/docs/names.adoc).
+The manual is AsciiDoc in `docs/`, a chapter per part: [fatfs](docs/fatfs/intro.adoc),
+[fwupdate](docs/fwupdate/intro.adoc), [midi](docs/midi/intro.adoc), [usb](docs/usb/intro.adoc).
+`ninja -C build docs/manual docs/reference` renders it (Asciidoctor) and the API
+reference from the headers' comments (Doxygen 1.18 or newer) to `build/docs/`.
+fatfs's long name and UTF-8 options, and what they cost, are in
+[its chapter](docs/fatfs/names.adoc).
 
 ## Tests
 

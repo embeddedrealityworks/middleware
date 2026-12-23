@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup cdc USB CDC serial
 /// USB CDC ACM (a virtual COM port): a Communication interface with its
 /// notification endpoint 0x82, and a Data interface with bulk endpoints 0x01
 /// (OUT) and 0x81 (IN). /dev/ttyACMx on Linux, /dev/cu.usbmodem on macOS.
@@ -35,6 +35,8 @@
 #include <span>
 
 namespace erworks::usb {
+/// @addtogroup cdc
+/// @{
 
 /// The class, for usb::device.
 class cdc {
@@ -224,4 +226,5 @@ private:
   device<Ctrl, cdc> dev{};
 };
 
+/// @}
 } // namespace erworks::usb

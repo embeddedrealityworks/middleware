@@ -1,9 +1,0 @@
-= midi
-:sourcehilighter: rouge
-:rouge-style: base16.solarized
-:source-language: c++
-:toc: left
-
-include::intro.adoc[]
-include::transports.adoc[]
-include::status.adoc[]

@@ -1,6 +1,6 @@
 #pragma once
 
-/// @file
+/// @defgroup usb_packet USB-MIDI packets
 /// USB-MIDI 1.0 event packets (USB Device Class Definition for MIDI Devices
 /// 1.0, section 4) to and from UMP. A packet is 4 bytes: cable number and
 /// Code Index Number (CIN), then up to 3 MIDI bytes. The cable number is the
@@ -23,6 +23,8 @@
 #include <cstdint>
 
 namespace erworks::midi {
+/// @addtogroup usb_packet
+/// @{
 
 using usb_packet = std::array<std::uint8_t, 4>;
 
@@ -103,4 +105,5 @@ private:
   std::size_t                 n = 0;
 };
 
+/// @}
 } // namespace erworks::midi
