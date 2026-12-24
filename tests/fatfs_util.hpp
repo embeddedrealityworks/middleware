@@ -22,7 +22,7 @@
 #include <vector>
 
 namespace fatfs = erworks::fatfs;
-namespace hal = erworks::hal;
+namespace hal   = erworks::hal;
 
 namespace {
 using block = std::array<std::byte, hal::block_size>;
@@ -36,9 +36,16 @@ struct disk {
 struct ram {
   std::shared_ptr<disk> d;
 
-  [[nodiscard]] auto init() const -> async::sender auto { return async::just(); }
-  [[nodiscard]] auto block_count() const -> std::uint32_t { return d->count; }
-  [[nodiscard]] auto read(std::uint32_t lba, std::span<std::byte> out) const -> async::sender auto {
+  [[nodiscard]] auto init() const -> async::sender auto {
+    return async::just();
+  }
+
+  [[nodiscard]] auto block_count() const -> std::uint32_t {
+    return d->count;
+  }
+
+  [[nodiscard]] auto read(std::uint32_t lba, std::span<std::byte> out) const
+    -> async::sender auto {
     return hal::result_of([d = d, lba, out]() -> hal::result<> {
       for (std::size_t i = 0; i < out.size() / hal::block_size; ++i) {
         auto const it = d->blocks.find(lba + static_cast<std::uint32_t>(i));
@@ -52,34 +59,43 @@ struct ram {
       return {};
     });
   }
-  [[nodiscard]] auto write(std::uint32_t lba, std::span<std::byte const> in) const -> async::sender auto {
+
+  [[nodiscard]] auto write(std::uint32_t              lba,
+                           std::span<std::byte const> in) const -> async::sender
+    auto {
     return hal::result_of([d = d, lba, in]() -> hal::result<> {
       if (lba + in.size() / hal::block_size > d->count) {
         return std::unexpected(hal::Error::bus);
       }
       for (std::size_t i = 0; i < in.size() / hal::block_size; ++i) {
         block b{};
-        std::copy_n(in.data() + i * hal::block_size, hal::block_size, b.begin());
+        std::copy_n(in.data() + i * hal::block_size, hal::block_size,
+                    b.begin());
         d->blocks[lba + static_cast<std::uint32_t>(i)] = b;
         ++d->writes;
       }
       return {};
     });
   }
+
   // Test access to a byte.
-  [[nodiscard]] auto at(std::uint32_t lba, std::size_t off) const -> std::byte & {
+  [[nodiscard]] auto at(std::uint32_t lba, std::size_t off) const
+    -> std::byte & {
     return d->blocks[lba][off];
   }
 };
+
 static_assert(hal::block_device<ram>);
 
-auto make(std::uint32_t blocks) -> ram { return ram{std::make_shared<disk>(disk{{}, blocks})}; }
+auto make(std::uint32_t blocks) -> ram {
+  return ram{std::make_shared<disk>(disk{{}, blocks})};
+}
 
 auto pattern(std::size_t n, unsigned seed = 1) -> std::vector<std::byte> {
   std::vector<std::byte> v(n);
   std::uint32_t          x = seed;
   for (auto &b : v) {
-    x = x * 1'103'515'245U + 12'345U;
+    x = x * 1'103'515'245U + 12345U;
     b = std::byte(x >> 24U);
   }
   return v;
@@ -96,7 +112,9 @@ auto read_all(auto &v, std::string_view path) -> std::vector<std::byte> {
   return out;
 }
 
-auto write_all(auto &v, std::string_view path, std::span<std::byte const> data,
+auto write_all(auto                      &v,
+               std::string_view           path,
+               std::span<std::byte const> data,
                fatfs::mode m = fatfs::mode::write) -> fatfs::result<> {
   auto f = v.open(path, m);
   if (not f) {
@@ -120,12 +138,13 @@ auto names(auto &v, std::string_view path) -> std::vector<std::string> {
   return out;
 }
 
-inline auto st16(ram const &r, std::uint32_t lba, std::size_t off, std::uint32_t v) {
+inline auto
+  st16(ram const &r, std::uint32_t lba, std::size_t off, std::uint32_t v) {
   r.at(lba, off)     = std::byte(v & 0xFFU);
   r.at(lba, off + 1) = std::byte(v >> 8U);
 }
 
-constexpr std::uint32_t mib = 2048; // blocks
+constexpr std::uint32_t mib  = 2048; // blocks
 constexpr std::uint32_t part = 2048; // where format puts the volume
 
 // An image file as a disk; all-zero blocks are left out.
@@ -138,7 +157,9 @@ inline auto load(std::string const &path) -> ram {
   block      b{};
   for (std::uint32_t lba = 0; lba < n; ++lba) {
     in.read(reinterpret_cast<char *>(b.data()), b.size());
-    if (std::ranges::any_of(b, [](std::byte x) { return x != std::byte{0}; })) {
+    if (std::ranges::any_of(b, [](std::byte x) {
+          return x != std::byte{0};
+        })) {
       d.d->blocks[lba] = b;
     }
   }
@@ -146,7 +167,10 @@ inline auto load(std::string const &path) -> ram {
 }
 
 // Blocks [from, from + count) of a disk as an image file (sparse where zero).
-inline void save(ram const &d, std::string const &path, std::uint32_t from, std::uint32_t count) {
+inline void save(ram const         &d,
+                 std::string const &path,
+                 std::uint32_t      from,
+                 std::uint32_t      count) {
   std::ofstream out{path, std::ios::binary | std::ios::trunc};
   for (auto const &[lba, b] : d.d->blocks) {
     if (lba >= from && lba < from + count) {
@@ -154,7 +178,8 @@ inline void save(ram const &d, std::string const &path, std::uint32_t from, std:
       out.write(reinterpret_cast<char const *>(b.data()), b.size());
     }
   }
-  if (count > 0 && not d.d->blocks.contains(from + count - 1)) { // the full length
+  if (count > 0 &&
+      not d.d->blocks.contains(from + count - 1)) { // the full length
     out.seekp(static_cast<std::streamoff>(count) * hal::block_size - 1);
     out.put(0);
   }

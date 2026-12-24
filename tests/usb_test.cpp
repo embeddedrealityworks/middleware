@@ -22,22 +22,34 @@ namespace {
 // The controller, with the host's side: events and OUT data queued by the
 // test, IN data and stalls recorded.
 struct fake {
-  std::deque<hal::usb_event>                events;
-  std::map<std::uint8_t, std::deque<bytes>> out;  // per endpoint, to read()
+  std::deque<hal::usb_event>                 events;
+  std::map<std::uint8_t, std::deque<bytes>>  out; // per endpoint, to read()
   std::map<std::uint8_t, std::vector<bytes>> in;  // per endpoint, write()s
-  std::map<std::uint8_t, std::uint16_t>     opened;
-  std::uint8_t                              address = 0xFF;
-  bool                                      stalled = false;
+  std::map<std::uint8_t, std::uint16_t>      opened;
+  std::uint8_t                               address = 0xFF;
+  bool                                       stalled = false;
 
   void init() {}
+
   void connect(bool) {}
-  void set_address(std::uint8_t a) { address = a; }
-  void open(std::uint8_t ep, hal::usb_ep_type, std::uint16_t n) { opened[ep] = n; }
-  void stall(std::uint8_t, bool on) { stalled = on; }
+
+  void set_address(std::uint8_t a) {
+    address = a;
+  }
+
+  void open(std::uint8_t ep, hal::usb_ep_type, std::uint16_t n) {
+    opened[ep] = n;
+  }
+
+  void stall(std::uint8_t, bool on) {
+    stalled = on;
+  }
+
   auto write(std::uint8_t ep, std::span<std::uint8_t const> tx) -> bool {
     in[ep].emplace_back(tx.begin(), tx.end());
     return true;
   }
+
   auto read(std::uint8_t ep, std::span<std::uint8_t> rx) -> std::size_t {
     auto &q = out[ep];
     if (q.empty()) {
@@ -48,6 +60,7 @@ struct fake {
     std::ranges::copy(p, rx.begin());
     return p.size();
   }
+
   auto poll() -> hal::usb_event {
     if (events.empty()) {
       return {};
@@ -60,7 +73,10 @@ struct fake {
 
 using midi_device = usb::device<fake, usb::midi<>>;
 
-auto setup(std::uint8_t type, std::uint8_t req, std::uint16_t value, std::uint16_t index,
+auto setup(std::uint8_t  type,
+           std::uint8_t  req,
+           std::uint16_t value,
+           std::uint16_t index,
            std::uint16_t length) -> bytes {
   return {type,
           req,
@@ -124,25 +140,26 @@ auto enumerate(auto &d) {
 
 // USB-MIDI 1.0 Appendix B.2-B.6, the "simple MIDI adapter" configuration.
 bytes const appendix_b{
-  0x09, 0x02, 0x65, 0x00, 0x02, 0x01, 0x00, 0x80, 0x32,       // configuration
-  0x09, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00,       // AC interface
-  0x09, 0x24, 0x01, 0x00, 0x01, 0x09, 0x00, 0x01, 0x01,       // AC header
-  0x09, 0x04, 0x01, 0x00, 0x02, 0x01, 0x03, 0x00, 0x00,       // MS interface
-  0x07, 0x24, 0x01, 0x00, 0x01, 0x41, 0x00,                   // MS header
-  0x06, 0x24, 0x02, 0x01, 0x01, 0x00,                         // IN jack, embedded
-  0x06, 0x24, 0x02, 0x02, 0x02, 0x00,                         // IN jack, external
-  0x09, 0x24, 0x03, 0x01, 0x03, 0x01, 0x02, 0x01, 0x00,       // OUT jack, embedded
-  0x09, 0x24, 0x03, 0x02, 0x04, 0x01, 0x01, 0x01, 0x00,       // OUT jack, external
-  0x09, 0x05, 0x01, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00,       // bulk OUT
-  0x05, 0x25, 0x01, 0x01, 0x01,                               // CS bulk OUT
-  0x09, 0x05, 0x81, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00,       // bulk IN
-  0x05, 0x25, 0x01, 0x01, 0x03,                               // CS bulk IN
+  0x09, 0x02, 0x65, 0x00, 0x02, 0x01, 0x00, 0x80, 0x32, // configuration
+  0x09, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, // AC interface
+  0x09, 0x24, 0x01, 0x00, 0x01, 0x09, 0x00, 0x01, 0x01, // AC header
+  0x09, 0x04, 0x01, 0x00, 0x02, 0x01, 0x03, 0x00, 0x00, // MS interface
+  0x07, 0x24, 0x01, 0x00, 0x01, 0x41, 0x00,             // MS header
+  0x06, 0x24, 0x02, 0x01, 0x01, 0x00,                   // IN jack, embedded
+  0x06, 0x24, 0x02, 0x02, 0x02, 0x00,                   // IN jack, external
+  0x09, 0x24, 0x03, 0x01, 0x03, 0x01, 0x02, 0x01, 0x00, // OUT jack, embedded
+  0x09, 0x24, 0x03, 0x02, 0x04, 0x01, 0x01, 0x01, 0x00, // OUT jack, external
+  0x09, 0x05, 0x01, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00, // bulk OUT
+  0x05, 0x25, 0x01, 0x01, 0x01,                         // CS bulk OUT
+  0x09, 0x05, 0x81, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00, // bulk IN
+  0x05, 0x25, 0x01, 0x01, 0x03,                         // CS bulk IN
 };
 using cdc_device = usb::device<fake, usb::cdc>;
 
 // A control write with a data stage: SETUP, the data OUT, then the device's
 // zero-length IN. True when the device acked it.
-auto control_out_data(cdc_device &d, bytes const &s, bytes const &data) -> bool {
+auto control_out_data(cdc_device &d, bytes const &s, bytes const &data)
+  -> bool {
   auto &c   = d.controller();
   c.stalled = false;
   c.in[0x80].clear();
@@ -161,6 +178,7 @@ struct no_clock : hal::clock_base {
     return t++ * mp_units::si::milli<mp_units::si::second>;
   }
 };
+
 static_assert(hal::usb_serial<usb::cdc_serial<fake, no_clock>>);
 } // namespace
 
@@ -181,11 +199,17 @@ int main() {
     }
     expect(walked == 5U + 4 * 4 + 4) << walked;
     expect(ms_len == four.size() - 36) << ms_len;
-    expect(four[four.size() - 4] == 3_u and four[four.size() - 1] == 15_u); // IN jacks 3..15
+    expect(four[four.size() - 4] == 3_u and
+           four[four.size() - 1] == 15_u); // IN jacks 3..15
   };
 
   "enumeration"_test = [] {
-    midi_device d{{.vid = 0x1209, .pid = 0x0001, .manufacturer = "erworks", .product = "synth"}};
+    midi_device d{
+      {.vid          = 0x1209,
+       .pid          = 0x0001,
+       .manufacturer = "erworks",
+       .product      = "synth"}
+    };
     d.init();
     auto &c = d.controller();
     c.events.push_back({hal::usb_event::reset, 0});
@@ -194,8 +218,10 @@ int main() {
 
     // Linux asks for 64 bytes of the device descriptor first.
     auto dd = control_in(d, setup(0x80, 6, 0x0100, 0, 64));
-    expect(dd.size() == 18_u and dd[0] == 18_u and dd[1] == 1_u and dd[7] == 64_u);
-    expect(dd[8] == std::uint8_t{0x09} and dd[9] == std::uint8_t{0x12} and dd[10] == std::uint8_t{0x01} and dd[11] == 0_u);
+    expect(dd.size() == 18_u and dd[0] == 18_u and dd[1] == 1_u and
+           dd[7] == 64_u);
+    expect(dd[8] == std::uint8_t{0x09} and dd[9] == std::uint8_t{0x12} and
+           dd[10] == std::uint8_t{0x01} and dd[11] == 0_u);
 
     // SET_ADDRESS: applied only after the status stage.
     c.out[0].push_back(setup(0x00, 5, 9, 0, 0));
@@ -213,20 +239,23 @@ int main() {
     expect(c.in[0x80].size() == 2_u and c.in[0x80][0].size() == 64_u);
 
     // Strings.
-    expect(control_in(d, setup(0x80, 6, 0x0300, 0, 255)) == bytes{4, 3, 0x09, 0x04});
+    expect(control_in(d, setup(0x80, 6, 0x0300, 0, 255)) ==
+           bytes{4, 3, 0x09, 0x04});
     auto p = control_in(d, setup(0x80, 6, 0x0302, 0x0409, 255));
     expect(p == bytes{12, 3, 's', 0, 'y', 0, 'n', 0, 't', 0, 'h', 0});
     // Short wLength cuts the reply.
     expect(control_in(d, setup(0x80, 6, 0x0302, 0x0409, 2)) == bytes{12, 3});
     // No device qualifier (full speed), no string 3, no class requests.
     expect(control_in(d, setup(0x80, 6, 0x0600, 0, 10)).empty() and c.stalled);
-    expect(control_in(d, setup(0x80, 6, 0x0303, 0x0409, 255)).empty() and c.stalled);
+    expect(control_in(d, setup(0x80, 6, 0x0303, 0x0409, 255)).empty() and
+           c.stalled);
     expect(not control_out(d, setup(0x21, 0x0A, 0, 0, 0)));
 
     expect(not d.configured());
     expect(control_in(d, setup(0x80, 8, 0, 0, 1)) == bytes{0});
     expect(control_out(d, setup(0x00, 9, 1, 0, 0)));
-    expect(d.configured() and c.opened.at(0x01) == 64_u and c.opened.at(0x81) == 64_u);
+    expect(d.configured() and c.opened.at(0x01) == 64_u and
+           c.opened.at(0x81) == 64_u);
     expect(control_in(d, setup(0x80, 8, 0, 0, 1)) == bytes{1});
     expect(control_in(d, setup(0x80, 0, 0, 0, 2)) == bytes{0, 0});
     expect(control_out(d, setup(0x01, 11, 0, 1, 0)));     // SET_INTERFACE alt 0
@@ -243,7 +272,7 @@ int main() {
     midi_device d{{.product = "0123456789012345678901234567890"}};
     d.controller().events.push_back({hal::usb_event::reset, 0});
     d.task();
-    auto s = control_in(d, setup(0x80, 6, 0x0302, 0x0409, 255));
+    auto        s = control_in(d, setup(0x80, 6, 0x0302, 0x0409, 255));
     auto const &w = d.controller().in[0x80];
     expect(s.size() == 64_u and w.size() == 2_u and w[1].empty());
     // Asked for exactly 64: no ZLP.
@@ -253,14 +282,15 @@ int main() {
 
   "midi both ways"_test = [] {
     midi_device d{};
-    auto &c = d.controller();
-    auto &m = d.function();
+    auto       &c = d.controller();
+    auto       &m = d.function();
     expect(not m.send(midi::midi1::note_on(0, 0, 60, 100))); // not configured
     enumerate(d);
 
     // Host to device: note on, then a SysEx across 3 packets.
     c.out[0x01].push_back(bytes{0x09, 0x90, 0x3C, 0x7F, 0x04, 0xF0, 0x7E, 0x7F,
-                                0x04, 0x06, 0x01, 0x02, 0x06, 0x03, 0xF7, 0x00});
+                                0x04, 0x06, 0x01, 0x02, 0x06, 0x03, 0xF7,
+                                0x00});
     c.events.push_back({hal::usb_event::out, 0x01});
     d.task();
     midi::ump u{};
@@ -286,12 +316,13 @@ int main() {
     expect(c.in[0x81].size() == 1_u);
     c.events.push_back({hal::usb_event::in, 0x81});
     d.task();
-    expect(c.in[0x81].size() == 2_u and c.in[0x81][1] == bytes{0x09, 0x92, 1, 1});
+    expect(c.in[0x81].size() == 2_u and
+           c.in[0x81][1] == bytes{0x09, 0x92, 1, 1});
   };
 
   "OUT waits while receive() is behind"_test = [] {
     midi_device d{};
-    auto &c = d.controller();
+    auto       &c = d.controller();
     enumerate(d);
     bytes notes;
     for (std::uint8_t i = 0; i < 16; ++i) {
@@ -320,7 +351,7 @@ int main() {
 
   "cables past the configured count are dropped"_test = [] {
     usb::device<fake, usb::midi<2>> d{};
-    auto &c = d.controller();
+    auto                           &c = d.controller();
     c.events.push_back({hal::usb_event::reset, 0});
     d.task();
     c.out[0].push_back(setup(0x00, 9, 1, 0, 0));
@@ -334,11 +365,13 @@ int main() {
     expect(not d.function().receive(u));
   };
   "cdc: descriptor length, class requests, DTR"_test = [] {
-    static_assert(usb::cdc::config_descriptor[2] == usb::cdc::config_descriptor.size());
+    static_assert(usb::cdc::config_descriptor[2] ==
+                  usb::cdc::config_descriptor.size());
     cdc_device d;
     enumerate(d);
     expect(d.configured());
-    expect(d.controller().opened.at(0x82) == 8_u and d.controller().opened.at(0x81) == 64_u);
+    expect(d.controller().opened.at(0x82) == 8_u and
+           d.controller().opened.at(0x81) == 64_u);
     bytes const coding{0x00, 0x96, 0x00, 0x00, 0, 0, 8}; // 38400 8N1
     expect(control_out_data(d, setup(0x21, 0x20, 0, 0, 7), coding));
     expect(control_in(d, setup(0xA1, 0x21, 0, 0, 7)) == coding);
@@ -348,7 +381,8 @@ int main() {
     expect(control_out(d, setup(0x21, 0x22, 0, 0, 0)));
     expect(not d.function().connected());
     expect(not control_out(d, setup(0x21, 0x7F, 0, 0, 0))); // unknown: stalled
-    expect(not control_out_data(d, setup(0x21, 0x20, 0, 0, 7), {1, 2, 3})); // short
+    expect(
+      not control_out_data(d, setup(0x21, 0x20, 0, 0, 7), {1, 2, 3})); // short
   };
 
   "cdc: bytes both ways, IN packets always short"_test = [] {

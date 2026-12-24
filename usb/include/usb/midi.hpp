@@ -28,6 +28,7 @@ namespace detail {
   template <typename T, std::size_t N>
   struct ring {
     static_assert((N & (N - 1)) == 0, "ring size: a power of two");
+
     constexpr auto push(T const &v) -> bool {
       if (size() == N) {
         return false;
@@ -35,6 +36,7 @@ namespace detail {
       buf[head++ % N] = v;
       return true;
     }
+
     constexpr auto pop(T &v) -> bool {
       if (size() == 0) {
         return false;
@@ -42,9 +44,18 @@ namespace detail {
       v = buf[tail++ % N];
       return true;
     }
-    [[nodiscard]] constexpr auto size() const -> std::size_t { return head - tail; }
-    [[nodiscard]] constexpr auto room() const -> std::size_t { return N - size(); }
-    constexpr void clear() { head = tail = 0; }
+
+    [[nodiscard]] constexpr auto size() const -> std::size_t {
+      return head - tail;
+    }
+
+    [[nodiscard]] constexpr auto room() const -> std::size_t {
+      return N - size();
+    }
+
+    constexpr void clear() {
+      head = tail = 0;
+    }
 
     std::array<T, N> buf{};
     std::size_t      head = 0, tail = 0;
@@ -55,26 +66,29 @@ namespace detail {
   /// OUT, 4c+4 external OUT.
   template <std::size_t Cables>
   consteval auto midi_config() {
-    constexpr std::size_t ms_len  = 7 + 30 * Cables + 2 * (9 + 4 + Cables);
-    constexpr std::size_t len     = 9 + 9 + 9 + 9 + ms_len;
+    constexpr std::size_t ms_len = 7 + 30 * Cables + 2 * (9 + 4 + Cables);
+    constexpr std::size_t len    = 9 + 9 + 9 + 9 + ms_len;
     std::array<std::uint8_t, len> d{};
-    std::size_t                   i   = 0;
-    auto                          put = [&](std::initializer_list<std::size_t> bytes) {
+    std::size_t                   i = 0;
+    auto put = [&](std::initializer_list<std::size_t> bytes) {
       for (auto b : bytes) {
         d[i++] = static_cast<std::uint8_t>(b);
       }
     };
-    put({9, 2, len & 0xFF, len >> 8, 2, 1, 0, 0x80, 50}); // 2 interfaces, 100 mA
-    put({9, 4, 0, 0, 0, 1, 1, 0, 0});                    // Audio Control
-    put({9, 0x24, 1, 0x00, 0x01, 9, 0, 1, 1});           // AC header: MS is interface 1
-    put({9, 4, 1, 0, 2, 1, 3, 0, 0});                    // MIDI Streaming, 2 endpoints
+    put(
+      {9, 2, len & 0xFF, len >> 8, 2, 1, 0, 0x80, 50}); // 2 interfaces, 100 mA
+    put({9, 4, 0, 0, 0, 1, 1, 0, 0});                   // Audio Control
+    put({9, 0x24, 1, 0x00, 0x01, 9, 0, 1, 1}); // AC header: MS is interface 1
+    put({9, 4, 1, 0, 2, 1, 3, 0, 0});          // MIDI Streaming, 2 endpoints
     put({7, 0x24, 1, 0x00, 0x01, ms_len & 0xFF, ms_len >> 8});
     for (std::size_t c = 0; c < Cables; ++c) {
       auto const id = 4 * c;
-      put({6, 0x24, 2, 1, id + 1, 0});                   // IN jack, embedded
-      put({6, 0x24, 2, 2, id + 2, 0});                   // IN jack, external
-      put({9, 0x24, 3, 1, id + 3, 1, id + 2, 1, 0});     // OUT jack, embedded <- ext IN
-      put({9, 0x24, 3, 2, id + 4, 1, id + 1, 1, 0});     // OUT jack, external <- emb IN
+      put({6, 0x24, 2, 1, id + 1, 0}); // IN jack, embedded
+      put({6, 0x24, 2, 2, id + 2, 0}); // IN jack, external
+      put({9, 0x24, 3, 1, id + 3, 1, id + 2, 1,
+           0}); // OUT jack, embedded <- ext IN
+      put({9, 0x24, 3, 2, id + 4, 1, id + 1, 1,
+           0}); // OUT jack, external <- emb IN
     }
     put({9, 5, 0x01, 2, 64, 0, 0, 0, 0}); // bulk OUT
     put({4 + Cables, 0x25, 1, Cables});
@@ -108,11 +122,15 @@ public:
     if (not on or tx.room() < 3) { // a SysEx7 packet with 2 pending bytes: 3
       return false;
     }
-    return writer.push(m, [&](erworks::midi::usb_packet const &p) { tx.push(p); });
+    return writer.push(m, [&](erworks::midi::usb_packet const &p) {
+      tx.push(p);
+    });
   }
 
   /// The next message from the host, if any.
-  auto receive(erworks::midi::ump &m) -> bool { return rx.pop(m); }
+  auto receive(erworks::midi::ump &m) -> bool {
+    return rx.pop(m);
+  }
 
   /// @name for usb::device
   /// @{
@@ -123,23 +141,28 @@ public:
     reader = {};
     writer = {};
   }
+
   void configure(hal::usb_controller auto &ctrl) {
     ctrl.open(ep_out, hal::usb_ep_type::bulk, ep_size);
     ctrl.open(ep_in, hal::usb_ep_type::bulk, ep_size);
     on = true;
   }
+
   void on_out(hal::usb_controller auto &ctrl, std::uint8_t) {
     pending_out = true;
     take(ctrl);
   }
+
   void on_in(hal::usb_controller auto &ctrl, std::uint8_t) {
     busy = false;
     flush(ctrl);
   }
+
   void service(hal::usb_controller auto &ctrl) {
     take(ctrl);
     flush(ctrl);
   }
+
   /// @}
 
 private:
@@ -151,11 +174,13 @@ private:
     }
     pending_out = false;
     std::array<std::uint8_t, ep_size> b{};
-    auto const n = ctrl.read(ep_out, b);
+    auto const                        n = ctrl.read(ep_out, b);
     for (std::size_t i = 0; i + 4 <= n; i += 4) {
       if ((b[i] >> 4U) < Cables) {
         reader.push({b[i], b[i + 1], b[i + 2], b[i + 3]},
-                    [&](erworks::midi::ump const &m) { rx.push(m); });
+                    [&](erworks::midi::ump const &m) {
+                      rx.push(m);
+                    });
       }
     }
   }
@@ -175,10 +200,10 @@ private:
     // does, those packets are dropped.
   }
 
-  erworks::midi::usb_reader                         reader{};
-  erworks::midi::usb_writer                         writer{};
-  detail::ring<erworks::midi::ump, 32>              rx{};
-  detail::ring<erworks::midi::usb_packet, 64>       tx{};
+  erworks::midi::usb_reader                   reader{};
+  erworks::midi::usb_writer                   writer{};
+  detail::ring<erworks::midi::ump, 32>        rx{};
+  detail::ring<erworks::midi::usb_packet, 64> tx{};
   bool on = false, busy = false, pending_out = false;
 };
 

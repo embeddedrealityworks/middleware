@@ -51,16 +51,16 @@ using hal::Error;
 using hal::result;
 
 /// "ERFW", little-endian.
-inline constexpr std::uint32_t magic = 0x5746'5245;
+inline constexpr std::uint32_t magic          = 0x5746'5245;
 /// Header layout version.
 inline constexpr std::uint16_t header_version = 1;
 /// Header bytes.
-inline constexpr std::size_t header_size = 32;
+inline constexpr std::size_t   header_size    = 32;
 /// Payload bytes per protocol chunk.
-inline constexpr std::size_t chunk_size = 256;
+inline constexpr std::size_t   chunk_size     = 256;
 /// Protocol answers.
-inline constexpr std::byte ack{0x06};
-inline constexpr std::byte nak{0x15}; ///< See ack.
+inline constexpr std::byte     ack{0x06};
+inline constexpr std::byte     nak{0x15}; ///< See ack.
 
 /// CRC in software, as the STM32 CRC unit computes it. Meets hal::crc_unit.
 /// feed() takes whole words; a tail under 4 bytes is padded with 0xFF.
@@ -68,7 +68,9 @@ struct soft_crc {
   mutable std::uint32_t crc = 0xFFFF'FFFFU; ///< So far.
 
   /// Back to the init value.
-  void reset() const { crc = 0xFFFF'FFFFU; }
+  void reset() const {
+    crc = 0xFFFF'FFFFU;
+  }
 
   /// Adds data.
   /// @param data the bytes, as little-endian words.
@@ -77,8 +79,8 @@ struct soft_crc {
     for (std::size_t i = 0; i < data.size(); i += 4) {
       std::uint32_t w = 0;
       for (std::size_t k = 0; k < 4; ++k) {
-        auto const b = i + k < data.size() ? data[i + k] : std::byte{0xFF};
-        w |= std::to_integer<std::uint32_t>(b) << (8 * k);
+        auto const b  = i + k < data.size() ? data[i + k] : std::byte{0xFF};
+        w            |= std::to_integer<std::uint32_t>(b) << (8 * k);
       }
       crc ^= w;
       for (int bit = 0; bit < 32; ++bit) {
@@ -88,6 +90,7 @@ struct soft_crc {
     return crc;
   }
 };
+
 static_assert(hal::crc_unit<soft_crc>);
 
 /// What the header says.
@@ -98,22 +101,26 @@ struct image_header {
   std::uint32_t crc     = 0; ///< Payload CRC.
 
   /// Field by field.
-  friend constexpr auto operator==(image_header const &, image_header const &) -> bool = default;
+  friend constexpr auto operator==(image_header const &, image_header const &)
+    -> bool = default;
 };
 
 namespace detail {
-  inline auto get32(std::span<std::byte const> b, std::size_t at) -> std::uint32_t {
+  inline auto get32(std::span<std::byte const> b, std::size_t at)
+    -> std::uint32_t {
     std::uint32_t v = 0;
     for (std::size_t k = 0; k < 4; ++k) {
       v |= std::to_integer<std::uint32_t>(b[at + k]) << (8 * k);
     }
     return v;
   }
+
   inline void put32(std::span<std::byte> b, std::size_t at, std::uint32_t v) {
     for (std::size_t k = 0; k < 4; ++k) {
       b[at + k] = static_cast<std::byte>(v >> (8 * k));
     }
   }
+
   template <hal::crc_unit Crc>
   auto crc_of(Crc const &c, std::span<std::byte const> b) -> std::uint32_t {
     c.reset();
@@ -126,7 +133,8 @@ namespace detail {
 /// @param h the header.
 /// @param c the CRC unit.
 template <hal::crc_unit Crc = soft_crc>
-auto encode(image_header const &h, Crc const &c = Crc{}) -> std::array<std::byte, header_size> {
+auto encode(image_header const &h, Crc const &c = Crc{})
+  -> std::array<std::byte, header_size> {
   std::array<std::byte, header_size> b{};
   detail::put32(b, 0, magic);
   detail::put32(b, 4, header_version | (std::uint32_t{h.flags} << 16));
@@ -152,7 +160,7 @@ auto decode(std::span<std::byte const, header_size> b, Crc const &c = Crc{})
   if (detail::get32(b, 28) != detail::crc_of(c, b.first(28))) {
     return std::unexpected(Error::crc);
   }
-  auto const v = detail::get32(b, 4);
+  auto const   v = detail::get32(b, 4);
   image_header h{.flags   = static_cast<std::uint16_t>(v >> 16),
                  .version = detail::get32(b, 8),
                  .size    = detail::get32(b, 12),
@@ -168,7 +176,7 @@ auto decode(std::span<std::byte const, header_size> b, Crc const &c = Crc{})
 /// @tparam Flash the memory type.
 template <hal::flash_memory Flash>
 struct slot {
-  Flash         flash{};  ///< The memory.
+  Flash         flash{};   ///< The memory.
   std::uint32_t start = 0; ///< First address.
   std::uint32_t size  = 0; ///< Bytes.
 };
@@ -180,24 +188,28 @@ struct slot {
 /// @return the header; decode()'s errors, Error::denied for a payload larger
 /// than the slot, Error::crc for a bad payload, or a flash error.
 template <hal::flash_memory Flash, hal::crc_unit Crc = soft_crc>
-auto verify(slot<Flash> const &s, Crc const &c = Crc{},
+auto verify(slot<Flash> const &s,
+            Crc const         &c = Crc{},
             hal::milliseconds t = 100 * hal::units::ms) -> result<image_header>;
 
 namespace detail {
   /// CRC of len bytes of flash from addr.
   template <hal::flash_memory Flash, hal::crc_unit Crc>
-  auto flash_crc(Flash const &f, std::uint32_t addr, std::uint32_t len, Crc const &c,
+  auto flash_crc(Flash const      &f,
+                 std::uint32_t     addr,
+                 std::uint32_t     len,
+                 Crc const        &c,
                  hal::milliseconds t) -> result<std::uint32_t> {
     std::array<std::byte, chunk_size> buf{};
     c.reset();
     std::uint32_t crc = 0xFFFF'FFFFU;
     for (std::uint32_t done = 0; done < len;) {
-      auto const n = std::min<std::uint32_t>(chunk_size, len - done);
+      auto const n    = std::min<std::uint32_t>(chunk_size, len - done);
       auto const part = std::span{buf}.first(n);
       if (auto r = hal::wait(f.read(addr + done, part), t); not r) {
         return std::unexpected(r.error());
       }
-      crc = c.feed(part);
+      crc   = c.feed(part);
       done += n;
     }
     return crc;
@@ -248,14 +260,16 @@ namespace detail {
       h = *got;
       return {};
     }
+
     auto put(std::span<std::byte const> b) -> result<> {
       if (b.size() > h.size - done) {
         return std::unexpected(Error::denied);
       }
-      auto r = w.put(s.start + header_size + done, b);
-      done += static_cast<std::uint32_t>(b.size());
+      auto r  = w.put(s.start + header_size + done, b);
+      done   += static_cast<std::uint32_t>(b.size());
       return r;
     }
+
     auto finish() -> result<image_header> {
       auto const hb = encode(h, c);
       if (auto r = w.put(s.start, hb); not r) {
@@ -267,7 +281,8 @@ namespace detail {
 } // namespace detail
 
 template <hal::flash_memory Flash, hal::crc_unit Crc>
-auto verify(slot<Flash> const &s, Crc const &c, hal::milliseconds t) -> result<image_header> {
+auto verify(slot<Flash> const &s, Crc const &c, hal::milliseconds t)
+  -> result<image_header> {
   std::array<std::byte, header_size> hb{};
   if (auto r = hal::wait(s.flash.read(s.start, hb), t); not r) {
     return std::unexpected(r.error());
@@ -279,7 +294,8 @@ auto verify(slot<Flash> const &s, Crc const &c, hal::milliseconds t) -> result<i
   if (h->size > s.size - header_size) {
     return std::unexpected(Error::denied);
   }
-  auto const crc = detail::flash_crc(s.flash, s.start + header_size, h->size, c, t);
+  auto const crc =
+    detail::flash_crc(s.flash, s.start + header_size, h->size, c, t);
   if (not crc) {
     return std::unexpected(crc.error());
   }
@@ -293,8 +309,10 @@ auto verify(slot<Flash> const &s, Crc const &c, hal::milliseconds t) -> result<i
 /// which fills all of bytes or fails.
 /// @tparam T the link type.
 template <typename T>
-concept byte_link = requires(T &l, std::span<std::byte const> tx, std::span<std::byte> rx,
-                             hal::milliseconds t) {
+concept byte_link = requires(T                         &l,
+                             std::span<std::byte const> tx,
+                             std::span<std::byte>       rx,
+                             hal::milliseconds          t) {
   { l.send(tx, t) } -> std::same_as<result<>>;
   { l.read(rx, t) } -> std::same_as<result<>>;
 };
@@ -308,8 +326,10 @@ concept byte_link = requires(T &l, std::span<std::byte const> tx, std::span<std:
 /// @return the staged header; Error::timeout, a header error, Error::crc
 /// after 3 bad copies of one chunk or a bad slot, or a flash error.
 template <byte_link Link, hal::flash_memory Flash, hal::crc_unit Crc = soft_crc>
-auto receive(Link &link, slot<Flash> const &s, hal::milliseconds t, Crc const &c = Crc{})
-  -> result<image_header> {
+auto receive(Link              &link,
+             slot<Flash> const &s,
+             hal::milliseconds  t,
+             Crc const         &c = Crc{}) -> result<image_header> {
   auto answer = [&](result<> const &r) -> result<> {
     std::array const b{r ? ack : nak};
     if (auto sent = link.send(b, t); not sent) {
@@ -317,7 +337,7 @@ auto receive(Link &link, slot<Flash> const &s, hal::milliseconds t, Crc const &c
     }
     return r;
   };
-  detail::stager<Flash, Crc> st{s, c, t};
+  detail::stager<Flash, Crc>         st{s, c, t};
   std::array<std::byte, header_size> hb{};
   if (auto r = link.read(hb, t); not r) {
     return std::unexpected(r.error());
@@ -334,7 +354,7 @@ auto receive(Link &link, slot<Flash> const &s, hal::milliseconds t, Crc const &c
     }
     if (detail::crc_of(c, chunk.first(n)) != detail::get32(chunk, n)) {
       // A failed NAK send shows up as the resend timing out.
-      (void)answer(std::unexpected(Error::crc));
+      (void) answer(std::unexpected(Error::crc));
       if (++tries == 3) {
         return std::unexpected(Error::crc);
       }
@@ -353,15 +373,18 @@ auto receive(Link &link, slot<Flash> const &s, hal::milliseconds t, Crc const &c
 }
 
 /// Stages an image from a file (header included), e.g. a fatfs file.
-/// @param file has `read(span<byte>) -> expected<size_t, E>` (fewer bytes at the end).
+/// @param file has `read(span<byte>) -> expected<size_t, E>` (fewer bytes at
+/// the end).
 /// @param s the stage slot.
 /// @param t timeout per flash call.
 /// @param c the CRC unit.
 /// @return the staged header; Error::bus when the file can't be read or is
 /// short, a header error, or a flash error.
 template <typename File, hal::flash_memory Flash, hal::crc_unit Crc = soft_crc>
-auto load(File &file, slot<Flash> const &s, hal::milliseconds t = 100 * hal::units::ms,
-          Crc const &c = Crc{}) -> result<image_header> {
+auto load(File              &file,
+          slot<Flash> const &s,
+          hal::milliseconds  t = 100 * hal::units::ms,
+          Crc const         &c = Crc{}) -> result<image_header> {
   auto fill = [&](std::span<std::byte> b) -> result<> {
     auto const got = file.read(b);
     if (not got or *got != b.size()) {
@@ -369,9 +392,9 @@ auto load(File &file, slot<Flash> const &s, hal::milliseconds t = 100 * hal::uni
     }
     return {};
   };
-  detail::stager<Flash, Crc> st{s, c, t};
+  detail::stager<Flash, Crc>        st{s, c, t};
   std::array<std::byte, chunk_size> buf{};
-  auto const hb = std::span{buf}.first<header_size>();
+  auto const                        hb = std::span{buf}.first<header_size>();
   if (auto r = fill(hb); not r) {
     return std::unexpected(r.error());
   }
@@ -379,7 +402,8 @@ auto load(File &file, slot<Flash> const &s, hal::milliseconds t = 100 * hal::uni
     return std::unexpected(r.error());
   }
   while (st.done < st.h.size) {
-    auto const part = std::span{buf}.first(std::min<std::size_t>(chunk_size, st.h.size - st.done));
+    auto const part = std::span{buf}.first(
+      std::min<std::size_t>(chunk_size, st.h.size - st.done));
     if (auto r = fill(part); not r) {
       return std::unexpected(r.error());
     }
@@ -400,9 +424,14 @@ auto load(File &file, slot<Flash> const &s, hal::milliseconds t = 100 * hal::uni
 /// @return the installed header; verify()'s errors, Error::denied for a
 /// payload larger than the app slot, Error::crc for a bad copy, or a flash
 /// error.
-template <hal::flash_memory S, hal::flash_memory A, hal::crc_unit Crc = soft_crc>
-auto install(slot<S> const &stage, slot<A> const &app, Crc const &c = Crc{},
-             hal::milliseconds t = 1000 * hal::units::ms) -> result<image_header> {
+template <hal::flash_memory S,
+          hal::flash_memory A,
+          hal::crc_unit     Crc = soft_crc>
+auto install(slot<S> const    &stage,
+             slot<A> const    &app,
+             Crc const        &c = Crc{},
+             hal::milliseconds t = 1000 * hal::units::ms)
+  -> result<image_header> {
   auto const h = verify(stage, c, t);
   if (not h) {
     return h;
@@ -410,11 +439,14 @@ auto install(slot<S> const &stage, slot<A> const &app, Crc const &c = Crc{},
   if (h->size > app.size) {
     return std::unexpected(Error::denied);
   }
-  detail::writer<A> w{app, t, app.start};
+  detail::writer<A>                 w{app, t, app.start};
   std::array<std::byte, chunk_size> buf{};
   for (std::uint32_t done = 0; done < h->size;) {
-    auto const part = std::span{buf}.first(std::min<std::uint32_t>(chunk_size, h->size - done));
-    if (auto r = hal::wait(stage.flash.read(stage.start + header_size + done, part), t); not r) {
+    auto const part =
+      std::span{buf}.first(std::min<std::uint32_t>(chunk_size, h->size - done));
+    if (auto r = hal::wait(
+          stage.flash.read(stage.start + header_size + done, part), t);
+        not r) {
       return std::unexpected(r.error());
     }
     if (auto r = w.put(app.start + done, part); not r) {
@@ -429,7 +461,9 @@ auto install(slot<S> const &stage, slot<A> const &app, Crc const &c = Crc{},
   if (*crc != h->crc) {
     return std::unexpected(Error::crc);
   }
-  if (auto r = hal::wait(stage.flash.erase(stage.flash.block_at(stage.start).start), t); not r) {
+  if (auto r = hal::wait(
+        stage.flash.erase(stage.flash.block_at(stage.start).start), t);
+      not r) {
     return std::unexpected(r.error());
   }
   return h;

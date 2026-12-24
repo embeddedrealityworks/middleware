@@ -62,14 +62,18 @@ struct usb_writer {
   constexpr auto push(ump const &m, auto &&out) -> bool {
     auto const cable = static_cast<std::uint8_t>(m.group() << 4U);
     if (m.type() == mt::data64) {
-      return enc.encode(m, [&](std::uint8_t b) { sysex_byte(cable, b, out); });
+      return enc.encode(m, [&](std::uint8_t b) {
+        sysex_byte(cable, b, out);
+      });
     }
-    usb_packet p{};
+    usb_packet  p{};
     std::size_t k = 1;
-    if (not enc.encode(m, [&](std::uint8_t b) { p[k++] = b; })) {
+    if (not enc.encode(m, [&](std::uint8_t b) {
+          p[k++] = b;
+        })) {
       return false;
     }
-    auto const s = p[1];
+    auto const   s   = p[1];
     std::uint8_t cin = 0;
     if (s < 0xF0) {
       cin = s >> 4U;
@@ -86,7 +90,8 @@ struct usb_writer {
 private:
   constexpr void sysex_byte(std::uint8_t cable, std::uint8_t b, auto &&out) {
     if (n == 3) {
-      out(usb_packet{static_cast<std::uint8_t>(cable | 0x4U), pend[0], pend[1], pend[2]});
+      out(usb_packet{static_cast<std::uint8_t>(cable | 0x4U), pend[0], pend[1],
+                     pend[2]});
       n = 0;
     }
     pend[n++] = b;

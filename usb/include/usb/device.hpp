@@ -49,8 +49,11 @@ struct setup_packet {
   std::uint16_t length;  ///< wLength.
 
   /// From the packet's bytes (little-endian fields).
-  static constexpr auto from(std::span<std::uint8_t const, 8> b) -> setup_packet {
-    auto w = [&](std::size_t i) { return static_cast<std::uint16_t>(b[i] | (b[i + 1] << 8U)); };
+  static constexpr auto from(std::span<std::uint8_t const, 8> b)
+    -> setup_packet {
+    auto w = [&](std::size_t i) {
+      return static_cast<std::uint16_t>(b[i] | (b[i + 1] << 8U));
+    };
     return {b[0], b[1], w(2), w(4), w(6)};
   }
 };
@@ -81,8 +84,8 @@ class device {
 public:
   /// @param cfg vid, pid and strings.
   /// @param c the controller.
-  constexpr explicit device(hal::usb_config cfg = {}, Ctrl c = Ctrl{})
-    : cfg{cfg}, ctrl{c} {}
+  constexpr explicit device(hal::usb_config cfg = {}, Ctrl c = Ctrl{}) :
+    cfg{cfg}, ctrl{c} {}
 
   /// Controller up and connected; enumeration happens in task().
   void init() {
@@ -92,7 +95,8 @@ public:
 
   /// Handles every pending event, then lets the class work.
   void task() {
-    for (auto e = ctrl.poll(); e.kind != hal::usb_event::none; e = ctrl.poll()) {
+    for (auto e = ctrl.poll(); e.kind != hal::usb_event::none;
+         e      = ctrl.poll()) {
       handle(e);
     }
     if (config != 0) {
@@ -101,11 +105,19 @@ public:
   }
 
   /// The class, to send and receive.
-  auto function() -> Fn & { return fn; }
+  auto function() -> Fn & {
+    return fn;
+  }
+
   /// The controller.
-  auto controller() -> Ctrl & { return ctrl; }
+  auto controller() -> Ctrl & {
+    return ctrl;
+  }
+
   /// SET_CONFIGURATION(1) seen and not reset since.
-  [[nodiscard]] auto configured() const -> bool { return config != 0; }
+  [[nodiscard]] auto configured() const -> bool {
+    return config != 0;
+  }
 
 private:
   void handle(hal::usb_event e) {
@@ -119,7 +131,9 @@ private:
       out_setup.reset();
       fn.reset();
       break;
-    case hal::usb_event::setup: on_setup(); break;
+    case hal::usb_event::setup:
+      on_setup();
+      break;
     case hal::usb_event::in:
       if (e.ep == 0x80) {
         on_ep0_in();
@@ -130,7 +144,8 @@ private:
     case hal::usb_event::out:
       if (e.ep == 0) {
         std::array<std::uint8_t, ep0_size> b{};
-        auto const n = ctrl.read(0, b); // else the status stage of an IN transfer
+        auto const                         n =
+          ctrl.read(0, b); // else the status stage of an IN transfer
         if (auto const s = std::exchange(out_setup, std::nullopt)) {
           on_class_out(*s, std::span{b}.first(n));
         }
@@ -138,7 +153,8 @@ private:
         fn.on_out(ctrl, e.ep);
       }
       break;
-    default: break;
+    default:
+      break;
     }
   }
 
@@ -207,7 +223,8 @@ private:
         return status();
       }
       break;
-    default: break;
+    default:
+      break;
     }
     ctrl.stall(0, true);
   }
@@ -287,9 +304,10 @@ private:
       }
       auto const str = index == 1 ? cfg.manufacturer : cfg.product;
       // shortcut: ASCII only, cut at 126 characters (the descriptor's limit).
-      auto const n = std::min<std::size_t>(str.size(), (scratch.size() - 2) / 2);
-      scratch[0]   = static_cast<std::uint8_t>(2 + 2 * n);
-      scratch[1]   = 3;
+      auto const n =
+        std::min<std::size_t>(str.size(), (scratch.size() - 2) / 2);
+      scratch[0] = static_cast<std::uint8_t>(2 + 2 * n);
+      scratch[1] = 3;
       for (std::size_t i = 0; i < n; ++i) {
         scratch[2 + 2 * i] = static_cast<std::uint8_t>(str[i]);
         scratch[3 + 2 * i] = 0;
@@ -323,7 +341,8 @@ private:
     if (in_status) {
       in_status = false;
       if (address != 0) {
-        ctrl.set_address(address); // only now: the status went out from address 0
+        ctrl.set_address(
+          address); // only now: the status went out from address 0
         address = 0;
       }
       return;
@@ -336,16 +355,17 @@ private:
     }
   }
 
-  hal::usb_config                      cfg;
-  [[no_unique_address]] Ctrl           ctrl;
-  Fn                                   fn{};
-  std::span<std::uint8_t const>        tx{};
+  hal::usb_config                       cfg;
+  [[no_unique_address]] Ctrl            ctrl;
+  Fn                                    fn{};
+  std::span<std::uint8_t const>         tx{};
   std::array<std::uint8_t, 2 + 2 * 126> scratch{};
-  std::uint8_t                         config  = 0;
-  std::uint8_t                         address = 0;
-  std::optional<setup_packet>          out_setup{}; ///< A class OUT request awaiting its data.
-  bool                                 zlp       = false;
-  bool                                 in_status = false;
+  std::uint8_t                          config  = 0;
+  std::uint8_t                          address = 0;
+  std::optional<setup_packet>
+       out_setup{}; ///< A class OUT request awaiting its data.
+  bool zlp       = false;
+  bool in_status = false;
 };
 
 /// @}

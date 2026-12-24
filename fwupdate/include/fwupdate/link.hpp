@@ -27,13 +27,15 @@ namespace detail {
   inline auto as_u8(std::span<std::byte> b) -> std::span<std::uint8_t> {
     return {reinterpret_cast<std::uint8_t *>(b.data()), b.size()};
   }
-  inline auto as_u8(std::span<std::byte const> b) -> std::span<std::uint8_t const> {
+
+  inline auto as_u8(std::span<std::byte const> b)
+    -> std::span<std::uint8_t const> {
     return {reinterpret_cast<std::uint8_t const *>(b.data()), b.size()};
   }
 } // namespace detail
 
-/// A UART: any port with blocking write(bytes, timeout) and read(bytes, timeout).
-/// A hal::serial port has neither: it needs an adapter.
+/// A UART: any port with blocking write(bytes, timeout) and read(bytes,
+/// timeout). A hal::serial port has neither: it needs an adapter.
 /// @tparam Port the port type.
 template <typename Port>
 struct serial_link {
@@ -43,6 +45,7 @@ struct serial_link {
   auto send(std::span<std::byte const> b, hal::milliseconds t) -> result<> {
     return port.write(detail::as_u8(b), t);
   }
+
   /// Fills b; t for the whole read.
   auto read(std::span<std::byte> b, hal::milliseconds t) -> result<> {
     return port.read(detail::as_u8(b), t);
@@ -59,6 +62,7 @@ struct cdc_link {
   auto send(std::span<std::byte const> b, hal::milliseconds t) -> result<> {
     return cdc.write(detail::as_u8(b), t);
   }
+
   /// Fills b; t for each USB packet.
   auto read(std::span<std::byte> b, hal::milliseconds t) -> result<> {
     while (not b.empty()) {
@@ -78,18 +82,20 @@ struct cdc_link {
 /// @tparam Bus the controller type.
 template <hal::can_bus Bus>
 struct can_link {
-  Bus           bus{};          ///< The controller.
-  std::uint32_t rx_id    = 0;   ///< Host to device.
-  std::uint32_t tx_id    = 0;   ///< Device to host.
-  bool          extended = false; ///< 29-bit ids.
-  hal::can_frame held{};       ///< The frame being read.
-  std::uint8_t  used = 0;      ///< Bytes of held already read.
+  Bus            bus{};            ///< The controller.
+  std::uint32_t  rx_id    = 0;     ///< Host to device.
+  std::uint32_t  tx_id    = 0;     ///< Device to host.
+  bool           extended = false; ///< 29-bit ids.
+  hal::can_frame held{};           ///< The frame being read.
+  std::uint8_t   used = 0;         ///< Bytes of held already read.
 
   /// Sends bytes, 8 a frame.
   auto send(std::span<std::byte const> b, hal::milliseconds t) -> result<> {
     while (not b.empty()) {
-      hal::can_frame f{.id = tx_id, .extended = extended,
-                       .dlc = static_cast<std::uint8_t>(std::min<std::size_t>(8, b.size()))};
+      hal::can_frame f{
+        .id       = tx_id,
+        .extended = extended,
+        .dlc = static_cast<std::uint8_t>(std::min<std::size_t>(8, b.size()))};
       std::ranges::copy(detail::as_u8(b.first(f.dlc)), f.data.begin());
       if (auto r = hal::wait(bus.send(f), t); not r) {
         return r;
@@ -98,6 +104,7 @@ struct can_link {
     }
     return {};
   }
+
   /// Fills b; t for each frame.
   auto read(std::span<std::byte> b, hal::milliseconds t) -> result<> {
     while (not b.empty()) {
@@ -113,7 +120,8 @@ struct can_link {
         used = 0;
       }
       auto const n = std::min<std::size_t>(held.dlc - used, b.size());
-      std::ranges::copy_n(held.data.begin() + used, static_cast<std::ptrdiff_t>(n),
+      std::ranges::copy_n(held.data.begin() + used,
+                          static_cast<std::ptrdiff_t>(n),
                           detail::as_u8(b).begin());
       used = static_cast<std::uint8_t>(used + n);
       b    = b.subspan(n);

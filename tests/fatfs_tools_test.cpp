@@ -41,9 +41,10 @@ auto lists(check const &c, std::string const &path) -> bool {
 }
 
 // 40 units: 4 LFN entries; with UTF-8, two-byte and four-byte characters.
-std::string const long_name = fatfs::config::utf8
-                                ? "S\xC3\xA4\xC3\xA4t\xC3\xB6 \xF0\x9F\x8E\xB9 and a long tail 1234567.txt"
-                                : "A file with quite a long name 123456.txt";
+std::string const long_name =
+  fatfs::config::utf8
+    ? "S\xC3\xA4\xC3\xA4t\xC3\xB6 \xF0\x9F\x8E\xB9 and a long tail 1234567.txt"
+    : "A file with quite a long name 123456.txt";
 
 // The same changes on any volume: nested directories, a file over many
 // clusters, appends, a remove, a rename, a directory grown past one cluster.
@@ -54,20 +55,28 @@ void exercise(V &v, std::size_t big) {
   expect(v.mkdir("/DIR/SUB").has_value());
   expect(write_all(v, "/DIR/SUB/BIG.BIN", pattern(big)).has_value());
   expect(write_all(v, "/A.TXT", pattern(100, 2)).has_value());
-  expect(write_all(v, "/B.TXT", pattern(700, 3), fatfs::mode::append).has_value());
-  expect(write_all(v, "/B.TXT", pattern(900, 4), fatfs::mode::append).has_value());
+  expect(
+    write_all(v, "/B.TXT", pattern(700, 3), fatfs::mode::append).has_value());
+  expect(
+    write_all(v, "/B.TXT", pattern(900, 4), fatfs::mode::append).has_value());
   expect(v.remove("/A.TXT").has_value());
   expect(v.rename("/B.TXT", "C.TXT").has_value());
-  for (int i = 0; i < 70; ++i) { // 72 entries with . and ..: past a 2 KiB cluster
-    expect(write_all(v, "/DIR/F" + std::to_string(i), pattern(10, static_cast<unsigned>(i)))
+  for (int i = 0; i < 70;
+       ++i) { // 72 entries with . and ..: past a 2 KiB cluster
+    expect(write_all(v, "/DIR/F" + std::to_string(i),
+                     pattern(10, static_cast<unsigned>(i)))
              .has_value());
   }
   expect(v.remove("/DIR/F3").has_value());
   if constexpr (fatfs::config::lfn) {
     expect(v.mkdir("/A long directory").has_value());
-    expect(write_all(v, "/A long directory/" + long_name, pattern(3000, 5)).has_value());
-    expect(write_all(v, "/A long directory/to be renamed.txt", pattern(10, 6)).has_value());
-    expect(v.rename("/A long directory/to be renamed.txt", "Renamed, still long.txt").has_value());
+    expect(write_all(v, "/A long directory/" + long_name, pattern(3000, 5))
+             .has_value());
+    expect(write_all(v, "/A long directory/to be renamed.txt", pattern(10, 6))
+             .has_value());
+    expect(
+      v.rename("/A long directory/to be renamed.txt", "Renamed, still long.txt")
+        .has_value());
     expect(write_all(v, "/A long directory/gone soon.txt", {}).has_value());
     expect(v.remove("/A long directory/gone soon.txt").has_value());
   }
@@ -88,7 +97,8 @@ void verify(V &v, std::size_t big) {
     expect(names(v, "/A long directory") ==
            std::vector<std::string>{long_name, "Renamed, still long.txt"});
     expect(read_all(v, "/a long directory/" + long_name) == pattern(3000, 5));
-    expect(read_all(v, "/A long directory/renamed, still long.txt") == pattern(10, 6));
+    expect(read_all(v, "/A long directory/renamed, still long.txt") ==
+           pattern(10, 6));
   }
 }
 
@@ -96,8 +106,9 @@ void expect_clean(std::string const &img) {
   using boost::ut::expect;
   auto const c = run_fsck(img);
   expect(c.status == 0) << c.out;
-  expect(lists(c, "/DIR/SUB/BIG.BIN") and lists(c, "/C.TXT") and lists(c, "/DIR/F69") and
-         not lists(c, "/A.TXT") and not lists(c, "/DIR/F3"))
+  expect(lists(c, "/DIR/SUB/BIG.BIN") and lists(c, "/C.TXT") and
+         lists(c, "/DIR/F69") and not lists(c, "/A.TXT") and
+         not lists(c, "/DIR/F3"))
     << c.out;
 }
 } // namespace
@@ -119,16 +130,21 @@ auto main(int argc, char **argv) -> int {
     unsigned    kib;  // image size
     std::size_t big;  // bytes in BIG.BIN
   };
-  for (auto const &k : {kind{12, "-F 12 -s 4", 1440, 200'000},
-                        kind{16, "-F 16 -s 4", 32'768, 500'000},
-                        kind{32, "-F 32 -s 4", 300'000, 500'000}}) {
+
+  for (auto const &k : {
+         kind{12, "-F 12 -s 4",    1440, 200'000},
+         kind{16, "-F 16 -s 4",   32768, 500'000},
+         kind{32, "-F 32 -s 4", 300'000, 500'000}
+  }) {
     auto const img = dir + "/mkfs" + std::to_string(k.bits) + ".img";
-    auto const name = "mkfs.fat FAT" + std::to_string(k.bits) + ", our changes, fsck";
+    auto const name =
+      "mkfs.fat FAT" + std::to_string(k.bits) + ", our changes, fsck";
     boost::ut::test(name) = [&] {
       std::remove(img.c_str());
-      auto const made = std::system((mkfs + " -C -n TESTVOL --invariant " + k.opts + " '" +
-                                     img + "' " + std::to_string(k.kib) + " >/dev/null")
-                                      .c_str());
+      auto const made =
+        std::system((mkfs + " -C -n TESTVOL --invariant " + k.opts + " '" +
+                     img + "' " + std::to_string(k.kib) + " >/dev/null")
+                      .c_str());
       expect(made == 0);
       auto const d = load(img);
       {
@@ -140,7 +156,7 @@ auto main(int argc, char **argv) -> int {
       }
       save(d, img, 0, d.block_count());
       expect_clean(img);
-      auto const e = load(img);
+      auto const         e = load(img);
       fatfs::volume<ram> w{e};
       expect(w.mount().has_value());
       verify(w, k.big);
@@ -148,7 +164,7 @@ auto main(int argc, char **argv) -> int {
   }
 
   for (auto const mib_count : {16U, 520U}) {
-    auto const img = dir + "/format" + std::to_string(mib_count) + ".img";
+    auto const img  = dir + "/format" + std::to_string(mib_count) + ".img";
     auto const name = "our format, " + std::to_string(mib_count) + " MiB, fsck";
     boost::ut::test(name) = [&] {
       auto const d = make(mib_count * mib);

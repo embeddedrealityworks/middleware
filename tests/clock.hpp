@@ -7,7 +7,9 @@
 #include <async/schedulers/timer_manager.hpp>
 
 struct still_clock : erworks::hal::clock_base {
-  [[nodiscard]] static auto now() -> erworks::hal::milliseconds { return {}; }
+  [[nodiscard]] static auto now() -> erworks::hal::milliseconds {
+    return {};
+  }
 };
 
 template <>

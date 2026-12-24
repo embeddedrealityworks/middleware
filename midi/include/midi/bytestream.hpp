@@ -28,16 +28,20 @@ constexpr auto data_length(std::uint8_t status) -> int {
   }
   switch (status) {
   case 0xF1:
-  case 0xF3: return 1;
-  case 0xF2: return 2;
+  case 0xF3:
+    return 1;
+  case 0xF2:
+    return 2;
   case 0xF6:
   case 0xF8:
   case 0xFA:
   case 0xFB:
   case 0xFC:
   case 0xFE:
-  case 0xFF: return 0;
-  default: return -1;
+  case 0xFF:
+    return 0;
+  default:
+    return -1;
   }
 }
 
@@ -47,6 +51,7 @@ constexpr auto data_length(std::uint8_t status) -> int {
 /// with no status to go with them are dropped.
 struct parser {
   constexpr parser() = default;
+
   /// @param g the UMP group the messages get.
   constexpr explicit parser(std::uint8_t g) : group{g} {}
 
@@ -62,7 +67,7 @@ struct parser {
     }
     if (b == 0xF0) {
       end_sysex(out);
-      running = 0;
+      running  = 0;
       in_sysex = true;
       first    = true;
       n        = 0;
@@ -88,7 +93,8 @@ struct parser {
     }
     if (in_sysex) {
       if (n == buf.size()) { // more follows, so these 6 are not the end
-        out(sysex7::packet(group, first ? sysex::start : sysex::cont, buf.data(), n));
+        out(sysex7::packet(group, first ? sysex::start : sysex::cont,
+                           buf.data(), n));
         first = false;
         n     = 0;
       }
@@ -111,7 +117,8 @@ struct parser {
 private:
   constexpr void end_sysex(auto &&out) {
     if (in_sysex) {
-      out(sysex7::packet(group, first ? sysex::complete : sysex::end, buf.data(), n));
+      out(sysex7::packet(group, first ? sysex::complete : sysex::end,
+                         buf.data(), n));
       in_sysex = false;
     }
   }
@@ -128,6 +135,7 @@ private:
 /// status that repeats; system common and SysEx cancel it, realtime does not.
 struct encoder {
   constexpr encoder() = default;
+
   /// @param rs leave out repeated channel voice status bytes.
   constexpr explicit encoder(bool rs) : running_status{rs} {}
 
@@ -183,7 +191,8 @@ struct encoder {
       }
       return true;
     }
-    default: return false;
+    default:
+      return false;
     }
   }
 

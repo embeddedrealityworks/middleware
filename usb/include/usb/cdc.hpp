@@ -13,7 +13,9 @@
 /// usb::cdc_serial<hal::usb<mcu::usb>, hal::clock> port;
 /// port.init({.product = "synth"});
 /// std::array<std::uint8_t, 64> b{};
-/// if (auto n = port.read(b, 100 * ms)) { port.write(std::span{b}.first(*n), 100 * ms); }
+/// if (auto n = port.read(b, 100 * ms)) {
+///   port.write(std::span{b}.first(*n), 100 * ms);
+/// }
 /// @endcode
 ///
 /// Line coding (baud, format) is stored and reported back but means nothing
@@ -41,23 +43,82 @@ namespace erworks::usb {
 /// The class, for usb::device.
 class cdc {
 public:
-  static constexpr std::uint8_t  ep_out    = 0x01; ///< Bulk OUT, host to device.
-  static constexpr std::uint8_t  ep_in     = 0x81; ///< Bulk IN, device to host.
-  static constexpr std::uint8_t  ep_notify = 0x82; ///< Interrupt IN, serial state (unused).
-  static constexpr std::uint16_t ep_size   = 64;   ///< Bulk max packet.
+  static constexpr std::uint8_t ep_out = 0x01; ///< Bulk OUT, host to device.
+  static constexpr std::uint8_t ep_in  = 0x81; ///< Bulk IN, device to host.
+  static constexpr std::uint8_t ep_notify =
+    0x82; ///< Interrupt IN, serial state (unused).
+  static constexpr std::uint16_t ep_size = 64; ///< Bulk max packet.
 
   // CDC 1.2 and PSTN 1.2.
   static constexpr std::array<std::uint8_t, 67> config_descriptor{
-    9, 2, 67, 0, 2, 1, 0, 0x80, 50,    // configuration: 2 interfaces, 100 mA
-    9, 4, 0, 0, 1, 0x02, 0x02, 0x01, 0, // Communication, ACM, AT commands (V.250)
-    5, 0x24, 0x00, 0x20, 0x01,         // header, CDC 1.20
-    5, 0x24, 0x01, 0x00, 1,            // call management: none, data on interface 1
-    4, 0x24, 0x02, 0x02,               // ACM: line coding and control line state
-    5, 0x24, 0x06, 0, 1,               // union: interface 0 controls 1
-    7, 5, ep_notify, 3, 8, 0, 16,      // interrupt IN, 8 bytes, 16 ms
-    9, 4, 1, 0, 2, 0x0A, 0, 0, 0,      // Data
-    7, 5, ep_out, 2, ep_size, 0, 0,    // bulk OUT
-    7, 5, ep_in, 2, ep_size, 0, 0,     // bulk IN
+    9,
+    2,
+    67,
+    0,
+    2,
+    1,
+    0,
+    0x80,
+    50, // configuration: 2 interfaces, 100 mA
+    9,
+    4,
+    0,
+    0,
+    1,
+    0x02,
+    0x02,
+    0x01,
+    0, // Communication, ACM, AT commands (V.250)
+    5,
+    0x24,
+    0x00,
+    0x20,
+    0x01, // header, CDC 1.20
+    5,
+    0x24,
+    0x01,
+    0x00,
+    1, // call management: none, data on interface 1
+    4,
+    0x24,
+    0x02,
+    0x02, // ACM: line coding and control line state
+    5,
+    0x24,
+    0x06,
+    0,
+    1, // union: interface 0 controls 1
+    7,
+    5,
+    ep_notify,
+    3,
+    8,
+    0,
+    16, // interrupt IN, 8 bytes, 16
+        // ms
+    9,
+    4,
+    1,
+    0,
+    2,
+    0x0A,
+    0,
+    0,
+    0, // Data
+    7,
+    5,
+    ep_out,
+    2,
+    ep_size,
+    0,
+    0, // bulk OUT
+    7,
+    5,
+    ep_in,
+    2,
+    ep_size,
+    0,
+    0, // bulk IN
   };
 
   /// Queues what fits of b for the host.
@@ -81,11 +142,20 @@ public:
   }
 
   /// Configured and DTR set: a terminal has the port open.
-  [[nodiscard]] auto connected() const -> bool { return on and dtr; }
+  [[nodiscard]] auto connected() const -> bool {
+    return on and dtr;
+  }
+
   /// Nothing waiting to go out, and the last packet sent.
-  [[nodiscard]] auto flushed() const -> bool { return tx.size() == 0 and not busy; }
+  [[nodiscard]] auto flushed() const -> bool {
+    return tx.size() == 0 and not busy;
+  }
+
   /// SET_LINE_CODING's 7 bytes: baud (LE u32), stop bits, parity, data bits.
-  [[nodiscard]] auto line_coding() const -> std::array<std::uint8_t, 7> const & { return coding; }
+  [[nodiscard]] auto line_coding() const
+    -> std::array<std::uint8_t, 7> const & {
+    return coding;
+  }
 
   /// @name for usb::device
   /// @{
@@ -94,13 +164,16 @@ public:
     rx.clear();
     tx.clear();
   }
+
   void configure(hal::usb_controller auto &ctrl) {
     ctrl.open(ep_notify, hal::usb_ep_type::interrupt, 8);
     ctrl.open(ep_out, hal::usb_ep_type::bulk, ep_size);
     ctrl.open(ep_in, hal::usb_ep_type::bulk, ep_size);
     on = true;
   }
-  auto class_request(setup_packet const &s, std::span<std::uint8_t const> &d) -> bool {
+
+  auto class_request(setup_packet const &s, std::span<std::uint8_t const> &d)
+    -> bool {
     switch (s.request) {
     case 0x20: // SET_LINE_CODING
       if (s.type == 0x21 and d.size() == coding.size()) {
@@ -116,21 +189,26 @@ public:
       return s.type == 0x21;
     case 0x23: // SEND_BREAK
       return s.type == 0x21;
-    default: return false;
+    default:
+      return false;
     }
   }
+
   void on_out(hal::usb_controller auto &ctrl, std::uint8_t) {
     pending_out = true;
     take(ctrl);
   }
+
   void on_in(hal::usb_controller auto &ctrl, std::uint8_t) {
     busy = false;
     flush(ctrl);
   }
+
   void service(hal::usb_controller auto &ctrl) {
     take(ctrl);
     flush(ctrl);
   }
+
   /// @}
 
 private:
@@ -142,14 +220,15 @@ private:
     }
     pending_out = false;
     std::array<std::uint8_t, ep_size> b{};
-    auto const n = ctrl.read(ep_out, b);
+    auto const                        n = ctrl.read(ep_out, b);
     for (std::size_t i = 0; i < n; ++i) {
       rx.push(b[i]);
     }
   }
 
   /// Sends what's queued when the IN endpoint is free. At most 63 bytes a
-  /// packet: always short, so the host's read ends without a zero-length packet.
+  /// packet: always short, so the host's read ends without a zero-length
+  /// packet.
   void flush(hal::usb_controller auto &ctrl) {
     if (busy or tx.size() == 0) {
       return;
@@ -166,7 +245,8 @@ private:
 
   detail::ring<std::uint8_t, 256> rx{};
   detail::ring<std::uint8_t, 256> tx{};
-  std::array<std::uint8_t, 7>     coding{0x00, 0xC2, 0x01, 0x00, 0, 0, 8}; // 115200 8N1
+  std::array<std::uint8_t, 7>     coding{0x00, 0xC2, 0x01, 0x00,
+                                         0,    0,    8}; // 115200 8N1
   bool on = false, busy = false, pending_out = false, dtr = false;
 };
 
@@ -183,16 +263,22 @@ public:
     dev = device<Ctrl, cdc>{cfg};
     dev.init();
   }
+
   /// Runs the stack once.
-  void task() { dev.task(); }
+  void task() {
+    dev.task();
+  }
+
   /// Configured, and a terminal has the port open (DTR).
   auto connected() -> bool {
     dev.task();
     return dev.function().connected();
   }
+
   /// Sends all of tx, then waits for the last packet to go.
   /// @return nothing, or Error::timeout.
-  auto write(std::span<std::uint8_t const> tx, hal::milliseconds t) -> hal::result<> {
+  auto write(std::span<std::uint8_t const> tx, hal::milliseconds t)
+    -> hal::result<> {
     auto const expired = Clock{}.deadline(t);
     while (true) {
       tx = tx.subspan(dev.function().send(tx));
@@ -205,9 +291,11 @@ public:
       }
     }
   }
+
   /// What has arrived, up to rx.size(), once anything has.
   /// @return the byte count; Error::timeout for none in time.
-  auto read(std::span<std::uint8_t> rx, hal::milliseconds t) -> hal::result<std::size_t> {
+  auto read(std::span<std::uint8_t> rx, hal::milliseconds t)
+    -> hal::result<std::size_t> {
     auto const expired = Clock{}.deadline(t);
     while (true) {
       dev.task();
@@ -219,8 +307,11 @@ public:
       }
     }
   }
+
   /// The device, for tests and the controller's IRQ.
-  auto device_ref() -> device<Ctrl, cdc> & { return dev; }
+  auto device_ref() -> device<Ctrl, cdc> & {
+    return dev;
+  }
 
 private:
   device<Ctrl, cdc> dev{};
