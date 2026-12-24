@@ -39,7 +39,9 @@ case against the long name or the 8.3 name.
 `Dev` is a `hal::block_device`. `Clock` is any type with
 `now() -> hal::date_time`, such as a `hal::real_time_clock`; the default,
 `no_clock`, stamps 1980-01-01 00:00. The constructor takes the device, the
-clock and the I/O timeout (1 s).
+clock and the I/O timeout (1 s). Every call blocks on the device (`hal::wait`),
+so call them from `main()`, not from an interrupt, with the platform's timers
+running.
 
 [cols="1,3"]
 |===

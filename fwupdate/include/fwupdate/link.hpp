@@ -12,6 +12,7 @@
 
 #include <hal/can.hpp>
 #include <hal/usb.hpp>
+#include <hal/wait.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -90,7 +91,7 @@ struct can_link {
       hal::can_frame f{.id = tx_id, .extended = extended,
                        .dlc = static_cast<std::uint8_t>(std::min<std::size_t>(8, b.size()))};
       std::ranges::copy(detail::as_u8(b.first(f.dlc)), f.data.begin());
-      if (auto r = bus.send(f, t); not r) {
+      if (auto r = hal::wait(bus.send(f), t); not r) {
         return r;
       }
       b = b.subspan(f.dlc);
@@ -101,7 +102,7 @@ struct can_link {
   auto read(std::span<std::byte> b, hal::milliseconds t) -> result<> {
     while (not b.empty()) {
       if (used == held.dlc) {
-        auto const f = bus.receive(t);
+        auto const f = hal::wait(bus.receive(), t);
         if (not f) {
           return std::unexpected(f.error());
         }

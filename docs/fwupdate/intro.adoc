@@ -27,6 +27,9 @@ fwupdate::slot app{mcu::flash{}, 16 * 1024, 240 * 1024};      // sectors 1-5
 (void)fwupdate::install(stage, app, mcu::crc{});
 ----
 
+Every call blocks on the flash and the link (`hal::wait`): call them from
+`main()`, not from an interrupt, with the platform's timers running.
+
 Links: `serial_link` (a UART), `cdc_link` (USB CDC), `can_link` (a byte
 stream in frames on two ids). Anything with `send(bytes, t)` and
 `read(bytes, t)` is a `byte_link`. `load` takes anything with

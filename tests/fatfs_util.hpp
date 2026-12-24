@@ -5,6 +5,12 @@
 // whole-file read/write.
 #include <fatfs/fatfs.hpp>
 
+#include "clock.hpp"
+
+#include <hal/sender.hpp>
+
+#include <async/just.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -30,33 +36,35 @@ struct disk {
 struct ram {
   std::shared_ptr<disk> d;
 
-  [[nodiscard]] auto init(hal::milliseconds) const -> hal::result<> { return {}; }
+  [[nodiscard]] auto init() const -> async::sender auto { return async::just(); }
   [[nodiscard]] auto block_count() const -> std::uint32_t { return d->count; }
-  [[nodiscard]] auto read(std::uint32_t lba, std::span<std::byte> out, hal::milliseconds) const
-    -> hal::result<> {
-    for (std::size_t i = 0; i < out.size() / hal::block_size; ++i) {
-      auto const it = d->blocks.find(lba + static_cast<std::uint32_t>(i));
-      auto      *o  = out.data() + i * hal::block_size;
-      if (it == d->blocks.end()) {
-        std::fill_n(o, hal::block_size, std::byte{0});
-      } else {
-        std::ranges::copy(it->second, o);
+  [[nodiscard]] auto read(std::uint32_t lba, std::span<std::byte> out) const -> async::sender auto {
+    return hal::result_of([d = d, lba, out]() -> hal::result<> {
+      for (std::size_t i = 0; i < out.size() / hal::block_size; ++i) {
+        auto const it = d->blocks.find(lba + static_cast<std::uint32_t>(i));
+        auto      *o  = out.data() + i * hal::block_size;
+        if (it == d->blocks.end()) {
+          std::fill_n(o, hal::block_size, std::byte{0});
+        } else {
+          std::ranges::copy(it->second, o);
+        }
       }
-    }
-    return {};
+      return {};
+    });
   }
-  [[nodiscard]] auto write(std::uint32_t lba, std::span<std::byte const> in,
-                           hal::milliseconds) const -> hal::result<> {
-    if (lba + in.size() / hal::block_size > d->count) {
-      return std::unexpected(hal::Error::bus);
-    }
-    for (std::size_t i = 0; i < in.size() / hal::block_size; ++i) {
-      block b{};
-      std::copy_n(in.data() + i * hal::block_size, hal::block_size, b.begin());
-      d->blocks[lba + static_cast<std::uint32_t>(i)] = b;
-      ++d->writes;
-    }
-    return {};
+  [[nodiscard]] auto write(std::uint32_t lba, std::span<std::byte const> in) const -> async::sender auto {
+    return hal::result_of([d = d, lba, in]() -> hal::result<> {
+      if (lba + in.size() / hal::block_size > d->count) {
+        return std::unexpected(hal::Error::bus);
+      }
+      for (std::size_t i = 0; i < in.size() / hal::block_size; ++i) {
+        block b{};
+        std::copy_n(in.data() + i * hal::block_size, hal::block_size, b.begin());
+        d->blocks[lba + static_cast<std::uint32_t>(i)] = b;
+        ++d->writes;
+      }
+      return {};
+    });
   }
   // Test access to a byte.
   [[nodiscard]] auto at(std::uint32_t lba, std::size_t off) const -> std::byte & {

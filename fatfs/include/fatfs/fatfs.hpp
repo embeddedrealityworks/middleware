@@ -38,6 +38,7 @@
 /// shortcut: one sector at a time through the window; multi-block transfers
 /// for big reads and writes when speed matters.
 #include <hal/block.hpp>
+#include <hal/wait.hpp>
 #include <hal/error.hpp>
 #include <hal/rtc.hpp>
 #include <hal/time.hpp>
@@ -707,7 +708,7 @@ private:
     return {};
   }
   auto put(std::uint32_t lba, std::span<std::byte const> b) -> result<> {
-    return io(dev.write(lba, b, timeout));
+    return io(hal::wait(dev.write(lba, b), timeout));
   }
 
   auto load(std::uint32_t lba) -> result<> {
@@ -718,7 +719,7 @@ private:
       return r;
     }
     win_lba = detail::no_sector;
-    if (auto r = io(dev.read(lba, std::span<std::byte>{win}, timeout)); not r) {
+    if (auto r = io(hal::wait(dev.read(lba, std::span<std::byte>{win}), timeout)); not r) {
       return r;
     }
     win_lba = lba;
@@ -1600,7 +1601,7 @@ auto format(Dev const &dev,
 
   std::array<std::byte, detail::sector> b{};
   auto const write = [&](std::uint32_t lba) -> result<> {
-    if (not dev.write(lba, b, t)) {
+    if (not hal::wait(dev.write(lba, b), t)) {
       return std::unexpected(Error::io);
     }
     return {};

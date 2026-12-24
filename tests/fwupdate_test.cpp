@@ -4,6 +4,13 @@
 #include <fwupdate/fwupdate.hpp>
 #include <fwupdate/link.hpp>
 
+#include "clock.hpp"
+
+#include <hal/sender.hpp>
+
+#include <async/just.hpp>
+#include <async/just_result_of.hpp>
+
 #include <boost/ut.hpp>
 
 #include <algorithm>
@@ -45,31 +52,35 @@ struct ram_flash {
     ++m->calls;
     return m->budget < 0 or m->calls <= m->budget;
   }
-  [[nodiscard]] auto erase(std::uint32_t a, hal::milliseconds) const -> hal::result<> {
-    if (not power()) {
-      return std::unexpected(hal::Error::timeout);
-    }
-    auto const b = block_at(a);
-    std::fill_n(m->data.begin() + b.start, b.size, std::byte{0xFF});
-    return {};
+  [[nodiscard]] auto erase(std::uint32_t a) const -> async::sender auto {
+    return hal::result_of([*this, a]() -> hal::result<> {
+      if (not power()) {
+        return std::unexpected(hal::Error::timeout);
+      }
+      auto const b = block_at(a);
+      std::fill_n(m->data.begin() + b.start, b.size, std::byte{0xFF});
+      return {};
+    });
   }
-  [[nodiscard]] auto program(std::uint32_t a, std::span<std::byte const> in,
-                             hal::milliseconds) const -> hal::result<> {
-    if (a % program_size or in.size() % program_size) {
-      return std::unexpected(hal::Error::denied);
-    }
-    if (not power()) {
-      return std::unexpected(hal::Error::timeout);
-    }
-    for (std::size_t i = 0; i < in.size(); ++i) {
-      m->data[a + i] &= in[i];
-    }
-    return {};
+  [[nodiscard]] auto program(std::uint32_t a, std::span<std::byte const> in) const -> async::sender auto {
+    return hal::result_of([*this, a, in]() -> hal::result<> {
+      if (a % program_size or in.size() % program_size) {
+        return std::unexpected(hal::Error::denied);
+      }
+      if (not power()) {
+        return std::unexpected(hal::Error::timeout);
+      }
+      for (std::size_t i = 0; i < in.size(); ++i) {
+        m->data[a + i] &= in[i];
+      }
+      return {};
+    });
   }
-  [[nodiscard]] auto read(std::uint32_t a, std::span<std::byte> out, hal::milliseconds) const
-    -> hal::result<> {
-    std::copy_n(m->data.begin() + a, out.size(), out.begin());
-    return {};
+  [[nodiscard]] auto read(std::uint32_t a, std::span<std::byte> out) const -> async::sender auto {
+    return hal::result_of([m = m, a, out]() -> hal::result<> {
+      std::copy_n(m->data.begin() + a, out.size(), out.begin());
+      return {};
+    });
   }
 };
 static_assert(hal::flash_memory<ram_flash>);
@@ -149,18 +160,19 @@ struct fake_file {
 struct fake_can {
   std::shared_ptr<std::deque<hal::can_frame>>  rx = std::make_shared<std::deque<hal::can_frame>>();
   std::shared_ptr<std::vector<hal::can_frame>> tx = std::make_shared<std::vector<hal::can_frame>>();
-  [[nodiscard]] auto init() const -> hal::result<> { return {}; }
-  [[nodiscard]] auto send(hal::can_frame const &f, hal::milliseconds) const -> hal::result<> {
-    tx->push_back(f);
-    return {};
+  [[nodiscard]] auto init() const -> async::sender auto { return async::just(); }
+  [[nodiscard]] auto send(hal::can_frame const &f) const -> async::sender auto {
+    return async::just_result_of([tx = tx, f] { tx->push_back(f); });
   }
-  [[nodiscard]] auto receive(hal::milliseconds) const -> hal::result<hal::can_frame> {
-    if (rx->empty()) {
-      return std::unexpected(hal::Error::timeout);
-    }
-    auto f = rx->front();
-    rx->pop_front();
-    return f;
+  [[nodiscard]] auto receive() const -> async::sender auto {
+    return hal::result_of([rx = rx]() -> hal::result<hal::can_frame> {
+      if (rx->empty()) {
+        return std::unexpected(hal::Error::timeout);
+      }
+      auto f = rx->front();
+      rx->pop_front();
+      return f;
+    });
   }
 };
 } // namespace

@@ -14,6 +14,9 @@
 /// if (fwupdate::verify(stage)) { (void)fwupdate::install(stage, app); }
 /// @endcode
 ///
+/// Every call blocks until it is done (`hal::wait`): call them from main(), not
+/// from an interrupt, with the platform's clock running.
+///
 /// The CRC is the STM32 CRC unit's: CRC-32 poly 0x04C11DB7, init
 /// 0xFFFFFFFF, over 32-bit little-endian words MSB first, no reflection, no
 /// final XOR. So payloads are padded to whole words (the PC tool pads with
@@ -30,6 +33,7 @@
 #include <hal/flash.hpp>
 #include <hal/time.hpp>
 #include <hal/units.hpp>
+#include <hal/wait.hpp>
 
 #include <algorithm>
 #include <array>
@@ -190,7 +194,7 @@ namespace detail {
     for (std::uint32_t done = 0; done < len;) {
       auto const n = std::min<std::uint32_t>(chunk_size, len - done);
       auto const part = std::span{buf}.first(n);
-      if (auto r = f.read(addr + done, part, t); not r) {
+      if (auto r = hal::wait(f.read(addr + done, part), t); not r) {
         return std::unexpected(r.error());
       }
       crc = c.feed(part);
@@ -214,12 +218,12 @@ namespace detail {
       }
       while (erased_to < addr + b.size()) {
         auto const blk = s.flash.block_at(std::max(erased_to, addr));
-        if (auto r = s.flash.erase(blk.start, t); not r) {
+        if (auto r = hal::wait(s.flash.erase(blk.start), t); not r) {
           return r;
         }
         erased_to = blk.start + blk.size;
       }
-      return s.flash.program(addr, b, t);
+      return hal::wait(s.flash.program(addr, b), t);
     }
   };
 
@@ -265,7 +269,7 @@ namespace detail {
 template <hal::flash_memory Flash, hal::crc_unit Crc>
 auto verify(slot<Flash> const &s, Crc const &c, hal::milliseconds t) -> result<image_header> {
   std::array<std::byte, header_size> hb{};
-  if (auto r = s.flash.read(s.start, hb, t); not r) {
+  if (auto r = hal::wait(s.flash.read(s.start, hb), t); not r) {
     return std::unexpected(r.error());
   }
   auto const h = decode(std::span<std::byte const, header_size>{hb}, c);
@@ -410,7 +414,7 @@ auto install(slot<S> const &stage, slot<A> const &app, Crc const &c = Crc{},
   std::array<std::byte, chunk_size> buf{};
   for (std::uint32_t done = 0; done < h->size;) {
     auto const part = std::span{buf}.first(std::min<std::uint32_t>(chunk_size, h->size - done));
-    if (auto r = stage.flash.read(stage.start + header_size + done, part, t); not r) {
+    if (auto r = hal::wait(stage.flash.read(stage.start + header_size + done, part), t); not r) {
       return std::unexpected(r.error());
     }
     if (auto r = w.put(app.start + done, part); not r) {
@@ -425,7 +429,7 @@ auto install(slot<S> const &stage, slot<A> const &app, Crc const &c = Crc{},
   if (*crc != h->crc) {
     return std::unexpected(Error::crc);
   }
-  if (auto r = stage.flash.erase(stage.flash.block_at(stage.start).start, t); not r) {
+  if (auto r = hal::wait(stage.flash.erase(stage.flash.block_at(stage.start).start), t); not r) {
     return std::unexpected(r.error());
   }
   return h;
