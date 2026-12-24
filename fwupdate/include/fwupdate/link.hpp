@@ -1,7 +1,7 @@
 #pragma once
 
 /// @defgroup link Firmware update links
-/// fwupdate::byte_link over the hal transports: a UART (serial_base), a USB
+/// fwupdate::byte_link over byte transports: a blocking UART, a USB
 /// CDC port (usb_serial) and a CAN controller (can_bus).
 ///
 /// @code
@@ -31,7 +31,8 @@ namespace detail {
   }
 } // namespace detail
 
-/// A UART: any port with serial_base's write() and read().
+/// A UART: any port with blocking write(bytes, timeout) and read(bytes, timeout).
+/// A hal::serial port has neither: it needs an adapter.
 /// @tparam Port the port type.
 template <typename Port>
 struct serial_link {
