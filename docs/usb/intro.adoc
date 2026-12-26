@@ -1,4 +1,9 @@
-== USB device stack
+== USB stack
+
+Both ends of the cable: a device on any `hal::usb_controller`, and
+<<_usb_host,a host>> for one device on any `hal::usb_host_controller`.
+
+=== USB device
 
 A full-speed USB device stack on any `hal::usb_controller`, header-only,
 namespace `erworks::usb`, no heap. It depends on `hal` and on the `midi`
@@ -7,6 +12,7 @@ part's headers.
 [cols="1,3"]
 |===
 | `usb/device.hpp` | `device<Ctrl, Fn>`: USB 2.0 chapter 9 enumeration on endpoint 0, then the class `Fn` gets its endpoints.
+| `usb/cdc.hpp` | `cdc`, `cdc_serial<Ctrl, Clock>`: a serial port.
 | `usb/midi.hpp` | `midi<Cables>`: a class-compliant USB-MIDI 1.0 class, messages in and out as UMP.
 |===
 
@@ -53,3 +59,46 @@ fine on the bench, get your own for a product.
 Messages for a cable past `Cables` are dropped. When `receive()` falls
 behind, the stack stops reading the OUT endpoint, so the host waits (NAK)
 instead of messages being lost.
+
+[#_usb_host]
+=== USB host
+
+[cols="1,3"]
+|===
+| `usb/host.hpp` | `host<Ctrl, Clock, Classes...>`: finds the device, gives it an address and a configuration, and offers its interfaces to the classes.
+| `usb/keyboard.hpp` | `keyboard`: keys down and up, and the characters of a US layout.
+| `usb/storage.hpp` | `storage`: a stick or hard disk as a `hal::block_device`, which fatfs goes on.
+|===
+
+[source, cpp]
+----
+#include <hal/platform/usb_host.hpp>     // picohal: hal::usb_host<mcu::usb>
+#include <usb/keyboard.hpp>
+#include <usb/storage.hpp>
+
+namespace usb = erworks::usb;
+usb::host<hal::usb_host<mcu::usb>, hal::clock, usb::keyboard, usb::storage> host;
+
+host.init();
+for (;;) {
+  host.task();                           // plugged in or out, then the classes
+  while (auto const k = host.get<usb::keyboard>().next()) {
+    if (char const c = k->character(); k->pressed and c != 0) { put(c); }
+  }
+}
+
+// When host.get<usb::storage>().present():
+auto stick = host.get<usb::storage>().drive();
+if (hal::wait(stick.init(), 10 * s)) {   // spins up, tells its size
+  fatfs::volume files{stick, fatfs::no_clock{}, 10 * s};
+  files.mount();
+}
+----
+
+`device()` tells what is plugged in, `status()` why a device does not work.
+All calls belong in the main loop, and they wait: a new device takes about
+100 ms, a busy stick up to 5 s for each step of a transfer. Mind the watchdog,
+and give fatfs a timeout longer than its default second.
+
+The board supplies the device's 5 V. The superproject's
+`src/pico/usb_host.cpp` is a full example.

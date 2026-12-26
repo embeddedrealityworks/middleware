@@ -11,7 +11,8 @@ picked with `-Dmiddlewares=` (default all):
 - `midi`: Universal MIDI Packet, the MIDI 1.0 byte stream (DIN) and USB-MIDI
   1.0 packets (`midi/include/midi/`).
 - `usb`: USB device core (chapter 9) on any `hal::usb_controller`, polled,
-  and a class-compliant USB-MIDI 1.0 class (`usb/include/usb/`).
+  a class-compliant USB-MIDI 1.0 class and CDC serial; USB host for one
+  keyboard or stick on any `hal::usb_host_controller` (`usb/include/usb/`).
 
 ## Documentation
 

@@ -56,6 +56,18 @@ struct setup_packet {
     };
     return {b[0], b[1], w(2), w(4), w(6)};
   }
+
+  /// The packet's bytes, for the bus.
+  [[nodiscard]] constexpr auto bytes() const -> std::array<std::uint8_t, 8> {
+    auto lo = [](std::uint16_t w) {
+      return static_cast<std::uint8_t>(w);
+    };
+    auto hi = [](std::uint16_t w) {
+      return static_cast<std::uint8_t>(w >> 8U);
+    };
+    return {type,      request,   lo(value),  hi(value),
+            lo(index), hi(index), lo(length), hi(length)};
+  }
 };
 
 /// Standard requests (USB 2.0 table 9-4).

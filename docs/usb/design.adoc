@@ -74,3 +74,23 @@ up to 16 packets per IN transfer whenever the endpoint is free.
 * F1 and F303xB/C have no internal D+ pull-up; boards have a fixed one. To
   make the host see a fresh plug after a reset or reflash, the application
   holds D+ low about 10 ms before `init()`, as the F3 app does.
+
+=== The host
+
+A device is left alone for 100 ms after it appears. Then come a bus reset, the
+first 8 bytes of the device descriptor (they have EP0's packet size),
+SET_ADDRESS, both descriptors and SET_CONFIGURATION. After three failures the
+host waits for another plug. Each interface goes to the first class that takes
+it.
+
+What a device sends is not trusted: descriptor lengths are checked against
+what came, and an endpoint without a packet size is left out.
+
+A device that gives no answer three times in a row counts as gone, so one that
+is swapped between two calls of `task()` is found too.
+
+`storage` speaks the bulk-only transport. After a transport error it resets
+the device's side, so the next command starts clean; the failed one is not
+repeated. When the drive reports another medium, every access fails with
+`Error::absent` until `init()`, so that nothing meant for the old medium is
+written to the new one.

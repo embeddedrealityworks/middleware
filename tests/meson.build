@@ -6,6 +6,11 @@ endif
 
 if 'usb' in get_option('middlewares')
     test('usb', executable('usb_test', 'usb_test.cpp', dependencies: [usb_dep, ut_dep]))
+    # With fatfs on the simulated stick, whatever the options say.
+    test('usb_host', executable('usb_host_test', 'usb_host_test.cpp',
+                                cpp_args: ['-DERWORKS_FATFS_LFN=0', '-DERWORKS_FATFS_UTF8=0'],
+                                include_directories: include_directories('../fatfs/include'),
+                                dependencies: [usb_dep, ut_dep]))
 endif
 
 # fatfs in every name configuration, whatever the options say: 8.3 only,

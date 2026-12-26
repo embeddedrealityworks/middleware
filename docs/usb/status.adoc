@@ -16,14 +16,24 @@ host:
 * MIDI both ways, SysEx across packets, the full receive queue holding the
   host off, cables past the count dropped.
 
+`tests/usb_host_test.cpp` runs the host on a simulated keyboard and a
+simulated stick with a FAT file system: enumeration, malformed descriptors,
+a swapped device, keys, and for the stick stalls, wrong or short answers, a
+device that hangs, and a changed medium. The host has not run on a board yet.
+
 === Checking on the board
 
 * `lsusb -v`: the device, with Audio Control and MIDI Streaming interfaces.
 * `amidi -l`: the port. `amidi -p hw:X -S '90 3C 7F' -d`: the note comes back.
 * Unplug and plug, reflash, reboot the host: it enumerates again.
 
+* The host: the superproject's `pico-usb-host` image, with a keyboard and
+  with a stick.
+
 === Not yet
 
+* Host: hubs, more than one device, lock keys and key repeat, card readers'
+  other slots, blocks other than 512 bytes, SYNCHRONIZE CACHE (hard disks).
 * USB-MIDI 2.0 (alternate setting 1 with group terminal blocks).
 * Class OUT data stages longer than one EP0 packet (CDC needs 7 bytes).
 * CDC: no IAD, so Windows may not load usbser; no serial-state notifications.
