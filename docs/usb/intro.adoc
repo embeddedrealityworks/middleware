@@ -72,7 +72,7 @@ instead of messages being lost.
 
 [source, cpp]
 ----
-#include <hal/platform/usb_host.hpp>     // picohal: hal::usb_host<mcu::usb>
+#include <hal/platform/usb_host.hpp>     // picohal; stm32hal: hal::usb_host<mcu::otg_fs_global>
 #include <usb/keyboard.hpp>
 #include <usb/storage.hpp>
 
@@ -101,4 +101,4 @@ All calls belong in the main loop, and they wait: a new device takes about
 and give fatfs a timeout longer than its default second.
 
 The board supplies the device's 5 V. The superproject's
-`src/pico/usb_host.cpp` is a full example.
+`src/common/usb_host.hpp` is a full example, for the Pico and the Nucleo-F411RE.

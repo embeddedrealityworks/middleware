@@ -27,8 +27,8 @@ device that hangs, and a changed medium. The host has not run on a board yet.
 * `amidi -l`: the port. `amidi -p hw:X -S '90 3C 7F' -d`: the note comes back.
 * Unplug and plug, reflash, reboot the host: it enumerates again.
 
-* The host: the superproject's `pico-usb-host` image, with a keyboard and
-  with a stick.
+* The host: the superproject's `pico-usb-host` and `nucleo-f411re-usb-host`
+  images, with a keyboard and with a stick.
 
 === Not yet
 
@@ -42,5 +42,5 @@ device that hangs, and a changed medium. The host has not run on a board yet.
 * String descriptors are ASCII, up to 126 characters.
 * The polled stack: move `task()` into the USB interrupt if the main loop
   ever blocks for more than about 50 ms.
-* Controllers: OTG_FS (F4) and host mode, with a host-capable board. The F1/F3
+* Controllers: OTG (F4), device and host, on a board. The F1/F3
   driver assumes the 2x16-bit packet memory of F1 and F303xB/C.
