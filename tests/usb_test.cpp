@@ -172,6 +172,20 @@ auto control_out_data(cdc_device &d, bytes const &s, bytes const &data)
   return not c.stalled and c.in[0x80].size() == 1 and c.in[0x80][0].empty();
 }
 
+// The same controller at 480 Mbit/s, or on a full-speed port.
+struct fast : fake {
+  hal::usb_speed bus = hal::usb_speed::high;
+
+  [[nodiscard]] auto speed() const -> hal::usb_speed {
+    return bus;
+  }
+};
+
+static_assert(hal::usb_high_speed<fast> and not hal::usb_high_speed<fake>);
+static_assert(usb::bulk_size<fast> == 512 and usb::bulk_size<fake> == 64);
+using fast_midi = usb::device<fast, usb::midi<1, usb::bulk_size<fast>>>;
+using fast_cdc  = usb::device<fast, usb::basic_cdc<512>>;
+
 struct no_clock : hal::clock_base {
   [[nodiscard]] auto now() const -> hal::milliseconds {
     static std::uint32_t t = 0;
@@ -180,6 +194,7 @@ struct no_clock : hal::clock_base {
 };
 
 static_assert(hal::usb_serial<usb::cdc_serial<fake, no_clock>>);
+static_assert(hal::usb_serial<usb::cdc_serial<fast, no_clock>>);
 } // namespace
 
 int main() {
@@ -410,5 +425,64 @@ int main() {
     midi_device d;
     enumerate(d);
     expect(not control_out(d, setup(0x21, 0x22, 1, 0, 0)));
+  };
+
+  "high speed: descriptors for this speed and the other"_test = [] {
+    auto with = [](std::uint8_t type, bool high) { // appendix B, as sent
+      auto d = appendix_b;
+      d[1]   = type;
+      for (std::size_t const size : {77U, 91U}) { // wMaxPacketSize
+        d[size]     = high ? 0x00 : 0x40;
+        d[size + 1] = high ? 0x02 : 0x00;
+      }
+      return d;
+    };
+    fast_midi d{};
+    enumerate(d);
+    expect(control_in(d, setup(0x80, 6, 0x0600, 0, 10)) ==
+           bytes{10, 6, 0x00, 0x02, 0, 0, 0, 64, 1, 0});
+    expect(control_in(d, setup(0x80, 6, 0x0200, 0, 255)) == with(2, true));
+    expect(control_in(d, setup(0x80, 6, 0x0700, 0, 255)) == with(7, false));
+    expect(d.controller().opened.at(0x01) == 512_u and
+           d.controller().opened.at(0x81) == 512_u);
+
+    d.controller().bus = hal::usb_speed::full;
+    enumerate(d);
+    expect(control_in(d, setup(0x80, 6, 0x0200, 0, 255)) == with(2, false));
+    expect(control_in(d, setup(0x80, 6, 0x0700, 0, 255)) == with(7, true));
+    expect(d.controller().opened.at(0x01) == 64_u and
+           d.controller().opened.at(0x81) == 64_u);
+  };
+
+  "high speed: cdc's notification every 16 ms, packets of 511 bytes"_test = [] {
+    fast_cdc d;
+    enumerate(d);
+    auto &c = d.controller();
+    expect(control_in(d, setup(0x80, 6, 0x0200, 0, 255))[43] == 8_u);
+    bytes const big(600, 0x55);
+    expect(d.function().send(big) == 600_u);
+    d.task();
+    c.events.push_back({hal::usb_event::in, 0x81});
+    d.task();
+    expect(c.in[0x81].size() == 2_u);
+    expect(c.in[0x81][0].size() == 511_u and c.in[0x81][1].size() == 89_u);
+
+    // A whole packet in; the fifth waits for room.
+    for (int i = 0; i < 5; ++i) {
+      c.out[0x01].push_back(bytes(512, 0xAA));
+      c.events.push_back({hal::usb_event::out, 0x01});
+      d.task();
+    }
+    expect(c.out[0x01].size() == 1_u);
+    bytes got(2048);
+    expect(d.function().receive(got) == 2048_u and got.back() == 0xAA);
+
+    // The same device on a full-speed port.
+    c.bus = hal::usb_speed::full;
+    c.in[0x81].clear();
+    enumerate(d);
+    expect(d.function().send(big) == 600_u);
+    d.task();
+    expect(c.in[0x81].at(0).size() == 63_u);
   };
 }

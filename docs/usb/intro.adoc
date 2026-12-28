@@ -5,7 +5,7 @@ Both ends of the cable: a device on any `hal::usb_controller`, and
 
 === USB device
 
-A full-speed USB device stack on any `hal::usb_controller`, header-only,
+A USB device stack, full or high speed, on any `hal::usb_controller`, header-only,
 namespace `erworks::usb`, no heap. It depends on `hal` and on the `midi`
 part's headers.
 
@@ -59,6 +59,20 @@ fine on the bench, get your own for a product.
 Messages for a cable past `Cables` are dropped. When `receive()` falls
 behind, the stack stops reading the OUT endpoint, so the host waits (NAK)
 instead of messages being lost.
+
+=== High speed
+
+On a `hal::usb_high_speed` controller (stm32hal: the OTG HS of F723, F730 and
+F733) the stack sends the descriptors for the speed the host chose. A class
+needs buffers for 512-byte packets; without them the device does not compile.
+
+[source, cpp]
+----
+using ctrl = hal::usb<mcu::otg_hs_global>;
+usb::cdc_serial<ctrl, hal::clock> port;                        // picks them itself
+usb::device<ctrl, usb::midi<1, usb::bulk_size<ctrl>>> synth{};
+usb::device<ctrl, usb::basic_cdc<usb::bulk_size<ctrl>>> serial{};
+----
 
 [#_usb_host]
 === USB host

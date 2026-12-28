@@ -38,8 +38,8 @@ for more until there are none.
 * SET_CONFIGURATION 1 opens the class's endpoints; 0 closes the class.
   GET_CONFIGURATION, GET_STATUS, GET_INTERFACE, SET_INTERFACE (alternate 0)
   and CLEAR_FEATURE(endpoint halt) are answered.
-* Anything else stalls: class and vendor requests, the device qualifier (a
-  full-speed device has none), SET_DESCRIPTOR, unknown strings.
+* Anything else stalls: class and vendor requests, the device qualifier (on
+  a full-speed controller), SET_DESCRIPTOR, unknown strings.
 
 A class gives the device `config_descriptor` (a `std::array` of the whole
 configuration), `configure(ctrl)`, `reset()`, `on_out(ctrl, ep)`,

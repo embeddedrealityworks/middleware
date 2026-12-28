@@ -23,12 +23,24 @@
 /// stage: for a host-to-device request what came (one EP0 packet at most),
 /// for device-to-host the class points it at its reply.
 ///
-/// shortcut: no SET_FEATURE(remote wakeup), and halt is acked but not
+/// On a hal::usb_high_speed controller the class's bulk endpoints get 512 bytes
+/// at high speed: the core rewrites config_descriptor for the speed, and
+/// answers for the other one. The class needs buffers for that, an `ep_size` of
+/// 512:
+///
+/// @code
+/// using ctrl = hal::usb<mcu::otg_hs_global>;
+/// usb::device<ctrl, usb::midi<1, usb::bulk_size<ctrl>>> dev{};
+/// @endcode
+///
+/// shortcut: no high-speed test modes (USB certification needs them), no
+/// SET_FEATURE(remote wakeup), and halt is acked but not
 /// tracked (GET_STATUS says 0); class OUT data stages up to one packet.
 #include <hal/usb.hpp>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -88,11 +100,65 @@ namespace request {
 
 inline constexpr std::uint16_t ep0_size = 64; ///< EP0 max packet.
 
+/// The largest bulk packet on this controller, for a class's buffers.
+/// @tparam Ctrl the controller.
+template <typename Ctrl>
+inline constexpr std::uint16_t bulk_size = hal::usb_high_speed<Ctrl> ? 512 : 64;
+
+/// The bulk packet size at the speed the bus runs at.
+template <hal::usb_controller Ctrl>
+auto bulk_size_now(Ctrl const &c) -> std::uint16_t {
+  if constexpr (hal::usb_high_speed<Ctrl>) {
+    return c.speed() == hal::usb_speed::high ? 512 : 64;
+  } else {
+    return 64;
+  }
+}
+
+namespace detail {
+  /// A full-speed configuration descriptor for the high speed: bulk endpoints
+  /// of 512 bytes, interrupt intervals in 2^(n-1) 125 us instead of ms.
+  template <std::size_t N>
+  constexpr auto for_high_speed(std::array<std::uint8_t, N> d) {
+    for (std::size_t i = 0; i < N; i += d[i]) {
+      if (d[i + 1] != 5) {
+        continue;
+      }
+      if ((d[i + 3] & 3U) == 2) {
+        d[i + 4] = 0;
+        d[i + 5] = 2;
+      } else if ((d[i + 3] & 3U) == 3) {
+        d[i + 6] = static_cast<std::uint8_t>(std::bit_width(d[i + 6]) + 3);
+      }
+    }
+    return d;
+  }
+
+  /// The same as an OTHER_SPEED_CONFIGURATION descriptor.
+  template <std::size_t N>
+  constexpr auto as_other_speed(std::array<std::uint8_t, N> d) {
+    d[1] = 7;
+    return d;
+  }
+} // namespace detail
+
 /// A device: one configuration, run by the class Fn.
 /// @tparam Ctrl the controller.
 /// @tparam Fn the class.
 template <hal::usb_controller Ctrl, typename Fn>
 class device {
+  static constexpr bool high_speed = hal::usb_high_speed<Ctrl>;
+  static_assert(
+    [] {
+      if constexpr (high_speed) {
+        return Fn::ep_size >= bulk_size<Ctrl>;
+      } else {
+        return true;
+      }
+    }(),
+    "usb: a high-speed controller needs the class with bulk_size<Ctrl> "
+    "buffers");
+
 public:
   /// @param cfg vid, pid and strings.
   /// @param c the controller.
@@ -306,7 +372,25 @@ private:
     }
     if (type == 2 and index == 0) {
       tx = Fn::config_descriptor;
+      if constexpr (high_speed) {
+        if (ctrl.speed() == hal::usb_speed::high) {
+          tx = high_config;
+        }
+      }
       return true;
+    }
+    if constexpr (high_speed) {
+      if (type == 6) { // device qualifier: the device at the other speed
+        scratch = {10, 6, 0x00, 0x02, 0, 0, 0, ep0_size, 1, 0};
+        tx      = std::span{scratch}.first(10);
+        return true;
+      }
+      if (type == 7 and index == 0) {
+        tx = ctrl.speed() == hal::usb_speed::high
+               ? std::span<std::uint8_t const>{other_full}
+               : std::span<std::uint8_t const>{other_high};
+        return true;
+      }
     }
     if (type == 3 and index <= 2) {
       if (index == 0) {
@@ -327,7 +411,7 @@ private:
       tx = std::span{scratch}.first(2 + 2 * n);
       return true;
     }
-    return false; // includes the device qualifier: full speed only
+    return false; // full speed only: also the device qualifier
   }
 
   /// Data stage of tx, at most the host's wLength.
@@ -366,6 +450,13 @@ private:
       ctrl.write(0x80, {});
     }
   }
+
+  // Used, and so in the image, at high speed only.
+  static constexpr auto high_config =
+    detail::for_high_speed(Fn::config_descriptor);
+  static constexpr auto other_high = detail::as_other_speed(high_config);
+  static constexpr auto other_full =
+    detail::as_other_speed(Fn::config_descriptor);
 
   hal::usb_config                       cfg;
   [[no_unique_address]] Ctrl            ctrl;

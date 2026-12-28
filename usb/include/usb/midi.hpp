@@ -106,14 +106,15 @@ namespace detail {
 
 /// The class, for usb::device.
 /// @tparam Cables ports each way, 1 to 16 (UMP groups 0 to Cables-1).
-template <std::size_t Cables = 1>
+/// @tparam Max its largest bulk packet: bulk_size<Ctrl>.
+template <std::size_t Cables = 1, std::uint16_t Max = 64>
 class midi {
   static_assert(Cables >= 1 and Cables <= 16);
 
 public:
   static constexpr std::uint8_t  ep_out   = 0x01; ///< Bulk OUT, host to device.
   static constexpr std::uint8_t  ep_in    = 0x81; ///< Bulk IN, device to host.
-  static constexpr std::uint16_t ep_size  = 64;   ///< Max packet of both.
+  static constexpr std::uint16_t ep_size  = Max;  ///< Largest packet of both.
   static constexpr auto config_descriptor = detail::midi_config<Cables>();
 
   /// Queues m for the host; false when not configured, full, or m has no
@@ -143,8 +144,9 @@ public:
   }
 
   void configure(hal::usb_controller auto &ctrl) {
-    ctrl.open(ep_out, hal::usb_ep_type::bulk, ep_size);
-    ctrl.open(ep_in, hal::usb_ep_type::bulk, ep_size);
+    size = bulk_size_now(ctrl);
+    ctrl.open(ep_out, hal::usb_ep_type::bulk, size);
+    ctrl.open(ep_in, hal::usb_ep_type::bulk, size);
     on = true;
   }
 
@@ -185,14 +187,14 @@ private:
     }
   }
 
-  /// Sends what's queued, up to 16 packets, when the IN endpoint is free.
+  /// Sends what's queued, up to one USB packet, when the IN endpoint is free.
   void flush(hal::usb_controller auto &ctrl) {
     if (busy or tx.size() == 0) {
       return;
     }
     std::array<std::uint8_t, ep_size> b{};
     std::size_t                       n = 0;
-    for (erworks::midi::usb_packet p{}; n < ep_size and tx.pop(p); n += 4) {
+    for (erworks::midi::usb_packet p{}; n < size and tx.pop(p); n += 4) {
       std::ranges::copy(p, b.begin() + static_cast<std::ptrdiff_t>(n));
     }
     busy = ctrl.write(ep_in, std::span{b}.first(n));
@@ -200,10 +202,11 @@ private:
     // does, those packets are dropped.
   }
 
-  erworks::midi::usb_reader                   reader{};
-  erworks::midi::usb_writer                   writer{};
-  detail::ring<erworks::midi::ump, 32>        rx{};
-  detail::ring<erworks::midi::usb_packet, 64> tx{};
+  erworks::midi::usb_reader                    reader{};
+  erworks::midi::usb_writer                    writer{};
+  detail::ring<erworks::midi::ump, Max / 2>    rx{};
+  detail::ring<erworks::midi::usb_packet, Max> tx{};
+  std::uint16_t                                size = 64; ///< Packets now.
   bool on = false, busy = false, pending_out = false;
 };
 

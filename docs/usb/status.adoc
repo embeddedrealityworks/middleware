@@ -13,6 +13,8 @@ host:
 * a full enumeration as Linux does it, the address applied after the status
   stage, 64-byte chunks, the zero-length packet rule, stalls for unsupported
   requests, reset;
+* high speed: the descriptors for this speed and the other, 512-byte packets,
+  and the same device on a full-speed port;
 * MIDI both ways, SysEx across packets, the full receive queue holding the
   host off, cables past the count dropped.
 
@@ -37,6 +39,7 @@ device that hangs, and a changed medium. The host has not run on a board yet.
 * USB-MIDI 2.0 (alternate setting 1 with group terminal blocks).
 * Class OUT data stages longer than one EP0 packet (CDC needs 7 bytes).
 * CDC: no IAD, so Windows may not load usbser; no serial-state notifications.
+* High-speed test modes (USB certification needs them).
 * Remote wakeup; endpoint halt is acknowledged but not kept (GET_STATUS says
   0).
 * String descriptors are ASCII, up to 126 characters.
