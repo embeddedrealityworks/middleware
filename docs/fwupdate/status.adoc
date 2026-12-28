@@ -8,7 +8,8 @@ Done and host-tested; not yet run on a board.
 round trip and its checks, `receive` (clean, a NAKed and resent chunk, three
 bad copies, bad and oversized headers, a payload CRC that doesn't match),
 `load` from a file (whole and short), `install` with power cut after every
-flash call, and `can_link` reassembly.
+flash call, bank swapping (confirmed, three starts and back, nothing to go
+back to, power cut while staging), and `can_link` reassembly.
 
 === Not yet
 
@@ -16,4 +17,6 @@ flash call, and `can_link` reassembly.
 * USB stick (mass storage): needs USB host.
 * Signatures: the header keeps 8 reserved bytes, which isn't enough for an
   Ed25519 signature; that will need a v2 header or a trailer.
-* Dual-bank swap and rollback; encrypted images.
+* Bank swapping on the other dual-bank parts (G4, L4, H5, H7): stm32hal's
+  option bytes have no `swap_banks` there yet.
+* Encrypted images.

@@ -14,6 +14,10 @@
 /// if (fwupdate::verify(stage)) { (void)fwupdate::install(stage, app); }
 /// @endcode
 ///
+/// A chip that can swap its flash banks needs no bootloader and no copy: the
+/// image is staged where it will run, in the other bank, and goes back when it
+/// doesn't prove itself. See activate(), start_trial() and confirm().
+///
 /// Every call blocks until it is done (`hal::wait`): call them from main(), not
 /// from an interrupt, with the platform's clock running.
 ///
@@ -56,6 +60,9 @@ inline constexpr std::uint32_t magic          = 0x5746'5245;
 inline constexpr std::uint16_t header_version = 1;
 /// Header bytes.
 inline constexpr std::size_t   header_size    = 32;
+/// With slot::bootable: 3 words for the starts on trial, one for confirm(),
+/// then the header.
+inline constexpr std::size_t   trailer_size   = 16 + header_size;
 /// Payload bytes per protocol chunk.
 inline constexpr std::size_t   chunk_size     = 256;
 /// Protocol answers.
@@ -176,9 +183,27 @@ auto decode(std::span<std::byte const, header_size> b, Crc const &c = Crc{})
 /// @tparam Flash the memory type.
 template <hal::flash_memory Flash>
 struct slot {
-  Flash         flash{};   ///< The memory.
-  std::uint32_t start = 0; ///< First address.
-  std::uint32_t size  = 0; ///< Bytes.
+  Flash         flash{};      ///< The memory.
+  std::uint32_t start    = 0; ///< First address.
+  std::uint32_t size     = 0; ///< Bytes.
+  /// The payload at start, to run from there, and the header in the last 32
+  /// bytes: a flash bank. False: the header, then the payload.
+  bool          bootable = false;
+
+  /// Where the header is.
+  [[nodiscard]] constexpr auto header_at() const -> std::uint32_t {
+    return bootable ? start + size - header_size : start;
+  }
+
+  /// Where the payload starts.
+  [[nodiscard]] constexpr auto payload_at() const -> std::uint32_t {
+    return bootable ? start : start + header_size;
+  }
+
+  /// The largest payload.
+  [[nodiscard]] constexpr auto payload_max() const -> std::uint32_t {
+    return size - (bootable ? trailer_size : header_size);
+  }
 };
 
 /// Reads a slot's header and checks the payload CRC.
@@ -193,6 +218,17 @@ auto verify(slot<Flash> const &s,
             hal::milliseconds t = 100 * hal::units::ms) -> result<image_header>;
 
 namespace detail {
+  /// The slot's header, its payload unchecked.
+  template <hal::flash_memory Flash, hal::crc_unit Crc>
+  auto read_header(slot<Flash> const &s, Crc const &c, hal::milliseconds t)
+    -> result<image_header> {
+    std::array<std::byte, header_size> hb{};
+    if (auto r = hal::wait(s.flash.read(s.header_at(), hb), t); not r) {
+      return std::unexpected(r.error());
+    }
+    return decode(std::span<std::byte const, header_size>{hb}, c);
+  }
+
   /// CRC of len bytes of flash from addr.
   template <hal::flash_memory Flash, hal::crc_unit Crc>
   auto flash_crc(Flash const      &f,
@@ -254,10 +290,14 @@ namespace detail {
       if (not got) {
         return std::unexpected(got.error());
       }
-      if (got->size > s.size - header_size) {
+      if (got->size > s.payload_max()) {
         return std::unexpected(Error::denied);
       }
       h = *got;
+      if (s.bootable) { // the old header would outlive the old payload
+        return hal::wait(s.flash.erase(s.flash.block_at(s.header_at()).start),
+                         t);
+      }
       return {};
     }
 
@@ -265,14 +305,14 @@ namespace detail {
       if (b.size() > h.size - done) {
         return std::unexpected(Error::denied);
       }
-      auto r  = w.put(s.start + header_size + done, b);
+      auto r  = w.put(s.payload_at() + done, b);
       done   += static_cast<std::uint32_t>(b.size());
       return r;
     }
 
     auto finish() -> result<image_header> {
       auto const hb = encode(h, c);
-      if (auto r = w.put(s.start, hb); not r) {
+      if (auto r = w.put(s.header_at(), hb); not r) {
         return std::unexpected(r.error());
       }
       return verify(s, c, t);
@@ -283,19 +323,14 @@ namespace detail {
 template <hal::flash_memory Flash, hal::crc_unit Crc>
 auto verify(slot<Flash> const &s, Crc const &c, hal::milliseconds t)
   -> result<image_header> {
-  std::array<std::byte, header_size> hb{};
-  if (auto r = hal::wait(s.flash.read(s.start, hb), t); not r) {
-    return std::unexpected(r.error());
-  }
-  auto const h = decode(std::span<std::byte const, header_size>{hb}, c);
+  auto const h = detail::read_header(s, c, t);
   if (not h) {
     return h;
   }
-  if (h->size > s.size - header_size) {
+  if (h->size > s.payload_max()) {
     return std::unexpected(Error::denied);
   }
-  auto const crc =
-    detail::flash_crc(s.flash, s.start + header_size, h->size, c, t);
+  auto const crc = detail::flash_crc(s.flash, s.payload_at(), h->size, c, t);
   if (not crc) {
     return std::unexpected(crc.error());
   }
@@ -415,8 +450,8 @@ auto load(File              &file,
 }
 
 /// Copies a valid stage into the app slot, checks the copy, then erases the
-/// stage's first block. Power lost at any point leaves the stage valid, so
-/// the next boot installs again.
+/// block with the stage's header. Power lost at any point leaves the stage
+/// valid, so the next boot installs again.
 /// @param stage the stage slot.
 /// @param app the app slot (payload only, from its vector table on).
 /// @param c the CRC unit.
@@ -444,8 +479,8 @@ auto install(slot<S> const    &stage,
   for (std::uint32_t done = 0; done < h->size;) {
     auto const part =
       std::span{buf}.first(std::min<std::uint32_t>(chunk_size, h->size - done));
-    if (auto r = hal::wait(
-          stage.flash.read(stage.start + header_size + done, part), t);
+    if (auto r =
+          hal::wait(stage.flash.read(stage.payload_at() + done, part), t);
         not r) {
       return std::unexpected(r.error());
     }
@@ -462,11 +497,160 @@ auto install(slot<S> const    &stage,
     return std::unexpected(Error::crc);
   }
   if (auto r = hal::wait(
-        stage.flash.erase(stage.flash.block_at(stage.start).start), t);
+        stage.flash.erase(stage.flash.block_at(stage.header_at()).start), t);
       not r) {
     return std::unexpected(r.error());
   }
   return h;
+}
+
+/// Option bytes that can make the other flash bank the first one from the next
+/// reset on: `swap_banks(timeout)`, such as stm32hal's
+/// `hal::options<mcu::flash, 2048>` on F42x, F43x, F469, F479, F76x and F77x.
+/// @tparam T the option byte type.
+template <typename T>
+concept bank_swap = requires(T const &o, hal::milliseconds t) {
+  { o.swap_banks(t) } -> std::same_as<result<>>;
+};
+
+/// How the running image stands.
+enum class trial : std::uint8_t {
+  over,   ///< Confirmed, or put there by a programmer: nothing to do.
+  open,   ///< Not confirmed yet: confirm() it once it works.
+  failed, ///< The banks are swapped back: reset now.
+};
+
+namespace detail {
+  /// The 3 starts on trial, then confirmed: erased until they are so.
+  template <hal::flash_memory Flash>
+  auto read_marks(slot<Flash> const &s, hal::milliseconds t)
+    -> result<std::array<bool, 4>> {
+    std::array<std::byte, 16> b{};
+    if (auto r = hal::wait(s.flash.read(s.header_at() - 16, b), t); not r) {
+      return std::unexpected(r.error());
+    }
+    std::array<bool, 4> m{};
+    for (std::size_t i = 0; i < m.size(); ++i) {
+      m[i] = get32(b, 4 * i) != 0xFFFF'FFFFU;
+    }
+    return m;
+  }
+
+  template <hal::flash_memory Flash>
+  auto mark(slot<Flash> const &s, std::uint32_t i, hal::milliseconds t)
+    -> result<> {
+    static_assert(4 % Flash::program_size == 0, "marks are whole words");
+    std::array<std::byte, 4> const zero{};
+    return hal::wait(s.flash.program(s.header_at() - 16 + 4 * i, zero), t);
+  }
+} // namespace detail
+
+/// Checks the image staged in the other bank and makes the chip start it from
+/// the next reset on. Reset after it; the new image is then on trial.
+/// @param other the other bank, bootable.
+/// @param options swaps the banks.
+/// @param c the CRC unit.
+/// @param t timeout per flash call.
+/// @return the image's header; verify()'s errors, Error::denied for a slot
+/// that isn't bootable, or swap_banks()'s errors.
+template <hal::flash_memory Flash,
+          bank_swap         Options,
+          hal::crc_unit     Crc = soft_crc>
+auto activate(slot<Flash> const &other,
+              Options const     &options,
+              Crc const         &c = Crc{},
+              hal::milliseconds  t = 1000 * hal::units::ms)
+  -> result<image_header> {
+  if (not other.bootable) {
+    return std::unexpected(Error::denied);
+  }
+  auto const h = verify(other, c, t);
+  if (not h) {
+    return h;
+  }
+  if (auto r = options.swap_banks(t); not r) {
+    return std::unexpected(r.error());
+  }
+  return h;
+}
+
+/// Counts this start of an image that isn't confirmed yet, and after three
+/// swaps back to the image before it. Call it first in main(), at every start,
+/// with a watchdog on that also catches an image that hangs: only a reset gets
+/// here again. A power cycle counts as a start too.
+///
+/// It goes back only to a confirmed image that nothing was staged over since;
+/// without one the running image stays, on trial.
+/// @param running the bank the program runs from, bootable.
+/// @param other the other bank, bootable.
+/// @param options swaps the banks.
+/// @param c the CRC unit, for the headers only.
+/// @param t timeout per flash call.
+/// @return how the image stands; a flash error, or swap_banks()'s.
+template <hal::flash_memory Flash,
+          bank_swap         Options,
+          hal::crc_unit     Crc = soft_crc>
+auto start_trial(slot<Flash> const &running,
+                 slot<Flash> const &other,
+                 Options const     &options,
+                 Crc const         &c = Crc{},
+                 hal::milliseconds t = 1000 * hal::units::ms) -> result<trial> {
+  if (not running.bootable or not other.bootable) {
+    return std::unexpected(Error::denied);
+  }
+  if (not detail::read_header(running, c, t)) {
+    return trial::over;
+  }
+  auto const now = detail::read_marks(running, t);
+  if (not now) {
+    return std::unexpected(now.error());
+  }
+  if ((*now)[3]) {
+    return trial::over;
+  }
+  for (std::uint32_t i = 0; i < 3; ++i) {
+    if (not(*now)[i]) {
+      if (auto r = detail::mark(running, i, t); not r) {
+        return std::unexpected(r.error());
+      }
+      return trial::open;
+    }
+  }
+  auto const before = detail::read_marks(other, t);
+  if (not before) {
+    return std::unexpected(before.error());
+  }
+  if (not(*before)[3] or not detail::read_header(other, c, t)) {
+    return trial::open;
+  }
+  if (auto r = options.swap_banks(t); not r) {
+    return std::unexpected(r.error());
+  }
+  return trial::failed;
+}
+
+/// Ends the running image's trial: it works and stays. Do this before staging
+/// the next image, which overwrites the one to go back to. Does nothing when
+/// it is confirmed already, or was put there by a programmer.
+/// @param running the bank the program runs from, bootable.
+/// @param c the CRC unit, for the header only.
+/// @param t timeout per flash call.
+/// @return nothing, or a flash error.
+template <hal::flash_memory Flash, hal::crc_unit Crc = soft_crc>
+auto confirm(slot<Flash> const &running,
+             Crc const         &c = Crc{},
+             hal::milliseconds  t = 1000 * hal::units::ms) -> result<> {
+  if (not running.bootable) {
+    return std::unexpected(Error::denied);
+  }
+  if (not detail::read_header(running, c, t)) {
+    return {};
+  }
+  auto const now = detail::read_marks(running, t);
+  if (not now) {
+    return std::unexpected(now.error());
+  }
+  return (*now)[3] ? result<>{} : detail::mark(running, 3, t);
 }
 
 /// @}

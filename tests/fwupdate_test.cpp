@@ -1,5 +1,6 @@
 // Host tests of fwupdate/: the STM32 CRC, the header, staging over a fake
-// link and from a file, install with power lost after every flash call, and
+// link and from a file, install with power lost after every flash call, bank
+// swapping with trial and rollback, and
 // the CAN link's frame reassembly.
 #include <fwupdate/fwupdate.hpp>
 #include <fwupdate/link.hpp>
@@ -20,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace fw  = erworks::fwupdate;
@@ -172,6 +174,56 @@ struct fake_file {
     std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(pos), n, b.begin());
     pos += n;
     return n;
+  }
+};
+
+// Option bytes on the RAM flash: the halves change places at the "reset".
+struct fake_options {
+  std::shared_ptr<mem> m;
+  std::shared_ptr<int> pending = std::make_shared<int>(0);
+
+  [[nodiscard]] auto swap_banks(hal::milliseconds) const -> hal::result<> {
+    *pending = 1;
+    return {};
+  }
+
+  void reset() const {
+    if (std::exchange(*pending, 0) == 1) {
+      auto const half = m->data.begin() + 16 * 1024;
+      std::swap_ranges(m->data.begin(), half, half);
+    }
+  }
+};
+
+// A chip with two banks of 16 K, the first one running.
+struct banks {
+  static constexpr std::uint32_t half = 16 * 1024;
+  ram_flash                      f{};
+  fake_options                   options{f.m};
+  fw::slot<ram_flash>            running{f, 0, half, true};
+  fw::slot<ram_flash>            other{f, half, half, true};
+
+  auto stage(bytes const &p) -> bool {
+    fake_link l;
+    push_image(l, p);
+    return fw::receive(l, other, to).has_value();
+  }
+
+  auto start() -> fw::trial {
+    options.reset();
+    return fw::start_trial(running, other, options).value();
+  }
+
+  auto runs(bytes const &p) -> bool {
+    return std::equal(p.begin(), p.end(), f.m->data.begin());
+  }
+
+  // As from the programmer: fwupdate.py bank.
+  void factory(bytes const &p) {
+    auto &d = f.m->data;
+    std::ranges::copy(p, d.begin());
+    std::fill_n(d.begin() + half - 36, 4, std::byte{0});
+    std::ranges::copy(fw::encode(header_for(p)), d.begin() + half - 32);
   }
 };
 
@@ -370,6 +422,115 @@ int main() {
       expect(fw::verify(stage).error() ==
              hal::Error::absent); // done, not again
     }
+  };
+
+  "banks: the new image runs, is confirmed and stays"_test = [] {
+    auto const p1 = payload(6000);
+    auto const p2 = payload(5000);
+    banks      b;
+    b.factory(p1);
+    expect(b.start() == fw::trial::over);
+    expect(b.stage(p2));
+    // Payload from the bank's first byte, header in its last 32.
+    expect(std::equal(p2.begin(), p2.end(), b.f.m->data.begin() + 16384));
+    expect(std::ranges::equal(fw::encode(header_for(p2)),
+                              std::span{b.f.m->data}.last(32)));
+    expect(fw::activate(b.other, b.options).value().size == 5000_u);
+    expect(b.runs(p1)); // until the reset
+    expect(b.start() == fw::trial::open);
+    expect(b.runs(p2));
+    expect(fw::confirm(b.running).has_value());
+    expect(fw::confirm(b.running).has_value()); // once is enough
+    for (int i = 0; i < 5; ++i) {
+      expect(b.start() == fw::trial::over);
+    }
+    expect(b.runs(p2));
+  };
+
+  "banks: three starts without confirm() go back"_test = [] {
+    auto const p1 = payload(6000);
+    auto const p2 = payload(5000);
+    banks      b;
+    b.factory(p1);
+    expect(b.stage(p2) and fw::activate(b.other, b.options).has_value());
+    for (int i = 0; i < 3; ++i) {
+      expect(b.start() == fw::trial::open);
+      expect(b.runs(p2));
+    }
+    expect(b.start() == fw::trial::failed);
+    expect(b.start() == fw::trial::over);
+    expect(b.runs(p1));
+    // The failed one gets no second trial, but a new copy does.
+    expect(fw::activate(b.other, b.options).has_value());
+    expect(b.start() == fw::trial::failed);
+    expect(b.start() == fw::trial::over and b.runs(p1));
+    expect(b.stage(p2) and fw::activate(b.other, b.options).has_value());
+    expect(b.start() == fw::trial::open and b.runs(p2));
+  };
+
+  "banks: nothing to go back to"_test = [] {
+    auto const p = payload(5000);
+    banks      b; // the first image without a header
+    expect(b.start() == fw::trial::over);
+    expect(fw::confirm(b.running).has_value());
+    expect(b.f.m->calls == 0_i); // no marks in it
+    expect(b.stage(p) and fw::activate(b.other, b.options).has_value());
+    for (int i = 0; i < 6; ++i) {
+      expect(b.start() == fw::trial::open);
+      expect(b.runs(p));
+    }
+  };
+
+  "banks: not back to data that only looks confirmed"_test = [] {
+    auto const p = payload(5000);
+    banks      b; // the first image has no header, but data up to the end
+    std::fill_n(b.f.m->data.begin() + banks::half - 48, 48, std::byte{0});
+    expect(b.stage(p) and fw::activate(b.other, b.options).has_value());
+    for (int i = 0; i < 6; ++i) {
+      expect(b.start() == fw::trial::open);
+    }
+    expect(b.runs(p));
+  };
+
+  "banks: never back to a half-received image"_test = [] {
+    auto const p1 = payload(6000);
+    auto const p2 = payload(5000);
+    auto const p3 = payload(4000);
+    // The power goes at every flash call of staging p3 over the fallback.
+    for (int cut = 0;; ++cut) {
+      banks b;
+      b.factory(p1);
+      expect(b.stage(p2) and fw::activate(b.other, b.options).has_value());
+      expect(b.start() == fw::trial::open);
+      b.f.m->calls      = 0;
+      b.f.m->budget     = cut;
+      bool const staged = b.stage(p3);
+      b.f.m->budget     = -1;
+      for (int i = 0; i < 5; ++i) {
+        (void) b.start();
+      }
+      expect(b.runs(p2) or (cut == 0 and b.runs(p1))) << cut;
+      if (staged) {
+        expect(cut > 5_i);
+        break;
+      }
+    }
+  };
+
+  "banks: refused"_test = [] {
+    banks b;
+    expect(fw::activate(b.other, b.options).error() == hal::Error::absent);
+    fw::slot const plain{b.f, 0, banks::half};
+    expect(fw::activate(plain, b.options).error() == hal::Error::denied);
+    expect(fw::start_trial(plain, b.other, b.options).error() ==
+           hal::Error::denied);
+    expect(fw::confirm(plain).error() == hal::Error::denied);
+    expect(b.stage(payload(banks::half - 48))); // 48 bytes for the trailer
+    expect(not b.stage(payload(banks::half - 44)));
+    expect(b.stage(payload(1000)));
+    b.f.m->data[banks::half + 100] ^= std::byte{1};
+    expect(fw::activate(b.other, b.options).error() == hal::Error::crc);
+    expect(*b.options.pending == 0_i);
   };
 
   "can link: bytes over frames, other ids dropped"_test = [] {

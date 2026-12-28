@@ -2,8 +2,12 @@
 """fwupdate host tool: pack a .bin into an image, send it to a device.
 
   fwupdate.py pack app.bin app.img --version 3
+  fwupdate.py bank app.bin bank.bin --kb 1024 --version 3
   fwupdate.py send app.img --uart /dev/ttyACM0 [--baud 115200]
   fwupdate.py send app.img --can can0 [--rx-id 0x7F1 --tx-id 0x7F0]
+
+bank makes the first image of a chip that updates by swapping flash banks, to
+be written to 0x08000000 with a programmer.
 
 The image format and protocol are in fwupdate/docs/index.adoc. pack needs
 only the stdlib; send needs pyserial (--uart) or python-can (--can).
@@ -32,6 +36,15 @@ def pack(payload: bytes, version: int) -> bytes:
     payload = payload + b'\xff' * (-len(payload) % 4)
     head = struct.pack('<IHHIII8x', MAGIC, 1, 0, version, len(payload), crc32_stm32(payload))
     return head + struct.pack('<I', crc32_stm32(head)) + payload
+
+
+def bank(payload: bytes, version: int, size: int) -> bytes:
+    """A whole bank: payload, 0xFF, 3 trial marks (unused), confirmed, header."""
+    image = pack(payload, version)
+    head, payload = image[:32], image[32:]
+    if len(payload) > size - 48:
+        sys.exit(f'{len(payload)} bytes do not fit a bank of {size} (48 for the header)')
+    return payload.ljust(size - 36, b'\xff') + bytes(4) + head
 
 
 class Uart:
@@ -95,6 +108,11 @@ def main():
     pk.add_argument('bin')
     pk.add_argument('img')
     pk.add_argument('--version', type=lambda s: int(s, 0), default=0)
+    bk = sub.add_parser('bank')
+    bk.add_argument('bin')
+    bk.add_argument('out')
+    bk.add_argument('--kb', type=int, required=True, help='size of one bank')
+    bk.add_argument('--version', type=lambda s: int(s, 0), default=0)
     sd = sub.add_parser('send')
     sd.add_argument('img')
     sd.add_argument('--uart')
@@ -107,6 +125,12 @@ def main():
     if a.cmd == 'pack':
         with open(a.bin, 'rb') as f, open(a.img, 'wb') as o:
             o.write(pack(f.read(), a.version))
+        return
+    if a.cmd == 'bank':
+        with open(a.bin, 'rb') as f:
+            data = bank(f.read(), a.version, a.kb * 1024)
+        with open(a.out, 'wb') as o:
+            o.write(data)
         return
     with open(a.img, 'rb') as f:
         image = f.read()

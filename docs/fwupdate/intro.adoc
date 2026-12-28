@@ -35,6 +35,53 @@ stream in frames on two ids). Anything with `send(bytes, t)` and
 `read(bytes, t)` is a `byte_link`. `load` takes anything with
 `read(span<byte>) -> expected<size_t, E>`, such as a fatfs `file`.
 
+== Swapping flash banks
+
+A chip that can swap its flash banks (stm32hal: F42x, F43x, F469, F479, F76x and
+F77x with 2 MB) needs no bootloader and no second copy. The image is staged
+in the other bank, runs from there after a reset, and the chip goes back to
+the old one if the new one doesn't work. Both are linked at 0x08000000.
+
+[source]
+----
+using flash   = hal::flash<mcu::flash, 2048>;
+using options = hal::options<mcu::flash, 2048>;
+constexpr std::uint32_t bank = 1024 * 1024;
+fwupdate::slot<flash> const running{{}, 0, bank, true};  // true: bootable
+fwupdate::slot<flash> const other{{}, bank, bank, true};
+
+int main() {
+  // clocks and watchdog on, then first thing:
+  if (fwupdate::start_trial(running, other, options{}) == fwupdate::trial::failed) {
+    options::apply();                                    // resets into the old image
+  }
+  // ... once the application works (it reached its server, say):
+  (void)fwupdate::confirm(running);
+  // ... an update:
+  if (fwupdate::receive(link, other, 5000 * ms) and
+      fwupdate::activate(other, options{})) {
+    options::apply();                                    // resets into the new image
+  }
+}
+----
+
+An image gets three starts. If none of them calls `confirm()`, the fourth
+swaps back. Only a reset counts as a start, so the watchdog must be on to
+catch an image that hangs, and a power cycle counts too. `receive` can take
+longer than the watchdog allows: feed it in the link's `read`. An image so broken
+that it never gets to `start_trial()` can't go back.
+
+It goes back only to a confirmed image, so `confirm()` before receiving the
+next one, which overwrites it. Write the first image with a programmer, as
+`fwupdate.py bank app.bin bank.bin --kb 1024` makes it: a plain `.bin` runs as
+well, but there is no going back to it.
+
+The payload comes first in the bank and the header is its last 32 bytes. The
+16 bytes before that are four words, erased until used: three for the starts
+on trial and one for confirmed. The largest payload is thus the bank less 48
+bytes. Staging erases the header first. On F7 with the data cache on,
+invalidate it over the other bank before `activate()`.
+
 == Image
 
 A 32-byte header, then the payload (the app's `.bin`, from its vector table
@@ -73,6 +120,7 @@ The device only answers: ACK (0x06) or NAK (0x15).
 
 Every read waits at most the timeout given to `receive`. The header is
 written last, so a transfer cut short never leaves a valid-looking stage.
+(In a bootable slot the old header is erased first, too.)
 
 == Power loss
 

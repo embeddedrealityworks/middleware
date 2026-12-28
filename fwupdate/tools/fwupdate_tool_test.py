@@ -14,6 +14,17 @@ assert img[:32].hex() == '455246570100000007000000040000002b8a8adf00000000000000
 # Padding to whole words.
 assert len(fw.pack(b'abcde', 0)) == 32 + 8
 
+# A bank: payload first, header last, confirmed, no trial starts used.
+b = fw.bank(bytes.fromhex('78563412'), 7, 1024)
+assert len(b) == 1024 and b[:4].hex() == '78563412' and b[-32:] == img[:32]
+assert b[4:-36] == b'\xff' * (1024 - 40) and b[-36:-32] == bytes(4)
+fw.bank(bytes(1024 - 48), 0, 1024)
+try:
+    fw.bank(bytes(1024 - 47), 0, 1024)
+    raise AssertionError('too big, yet taken')
+except SystemExit:
+    pass
+
 
 class Fake:
     """A device that NAKs the first copy of chunk 1."""
