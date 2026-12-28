@@ -60,9 +60,12 @@ inline constexpr std::uint32_t magic          = 0x5746'5245;
 inline constexpr std::uint16_t header_version = 1;
 /// Header bytes.
 inline constexpr std::size_t   header_size    = 32;
-/// With slot::bootable: 3 words for the starts on trial, one for confirm(),
+/// Bytes for each of a bootable slot's marks: the most that a chip programs at
+/// once.
+inline constexpr std::size_t   mark_size      = 32;
+/// With slot::bootable: 3 marks for the starts on trial, one for confirm(),
 /// then the header.
-inline constexpr std::size_t   trailer_size   = 16 + header_size;
+inline constexpr std::size_t   trailer_size   = 4 * mark_size + header_size;
 /// Payload bytes per protocol chunk.
 inline constexpr std::size_t   chunk_size     = 256;
 /// Protocol answers.
@@ -178,6 +181,17 @@ auto decode(std::span<std::byte const, header_size> b, Crc const &c = Crc{})
   return h;
 }
 
+namespace detail {
+  /// What a flash memory programs at once, but at least a word.
+  template <hal::flash_memory Flash>
+  constexpr std::size_t unit = [] {
+    constexpr std::size_t n = Flash::program_size;
+    static_assert(32 % n == 0,
+                  "fwupdate: this flash programs more than 32 bytes at once");
+    return std::max<std::size_t>(4, n);
+  }();
+} // namespace detail
+
 /// A region of a flash memory: the stage (header + payload) or the app
 /// (payload only). start must be the start of an erase block.
 /// @tparam Flash the memory type.
@@ -252,10 +266,10 @@ namespace detail {
   }
 
   /// Programs a slot front to back, erasing each block the first time it is
-  /// reached. Writes must be whole words and in rising order.
+  /// reached. Writes start at whole units, in rising order; the last one is
+  /// padded with 0xFF to a whole unit.
   template <hal::flash_memory Flash>
   struct writer {
-    static_assert(4 % Flash::program_size == 0, "writes are whole words");
     slot<Flash> const &s;
     hal::milliseconds  t;
     std::uint32_t      erased_to = 0; ///< First address not yet erased.
@@ -271,7 +285,21 @@ namespace detail {
         }
         erased_to = blk.start + blk.size;
       }
-      return hal::wait(s.flash.program(addr, b), t);
+      auto const whole = b.size() / unit<Flash> * unit<Flash>;
+      if (whole != 0) {
+        if (auto r = hal::wait(s.flash.program(addr, b.first(whole)), t);
+            not r) {
+          return r;
+        }
+      }
+      if (whole == b.size()) {
+        return {};
+      }
+      std::array<std::byte, unit<Flash>> last{};
+      last.fill(std::byte{0xFF});
+      std::ranges::copy(b.subspan(whole), last.begin());
+      return hal::wait(
+        s.flash.program(addr + static_cast<std::uint32_t>(whole), last), t);
     }
   };
 
@@ -506,7 +534,7 @@ auto install(slot<S> const    &stage,
 
 /// Option bytes that can make the other flash bank the first one from the next
 /// reset on: `swap_banks(timeout)`, such as stm32hal's
-/// `hal::options<mcu::flash, 2048>` on F42x, F43x, F469, F479, F76x and F77x.
+/// `hal::options<mcu::flash, 2048>` on F429.
 /// @tparam T the option byte type.
 template <typename T>
 concept bank_swap = requires(T const &o, hal::milliseconds t) {
@@ -525,13 +553,14 @@ namespace detail {
   template <hal::flash_memory Flash>
   auto read_marks(slot<Flash> const &s, hal::milliseconds t)
     -> result<std::array<bool, 4>> {
-    std::array<std::byte, 16> b{};
-    if (auto r = hal::wait(s.flash.read(s.header_at() - 16, b), t); not r) {
+    std::array<std::byte, 4 * mark_size> b{};
+    if (auto r = hal::wait(s.flash.read(s.header_at() - 4 * mark_size, b), t);
+        not r) {
       return std::unexpected(r.error());
     }
     std::array<bool, 4> m{};
     for (std::size_t i = 0; i < m.size(); ++i) {
-      m[i] = get32(b, 4 * i) != 0xFFFF'FFFFU;
+      m[i] = get32(b, mark_size * i) != 0xFFFF'FFFFU;
     }
     return m;
   }
@@ -539,9 +568,9 @@ namespace detail {
   template <hal::flash_memory Flash>
   auto mark(slot<Flash> const &s, std::uint32_t i, hal::milliseconds t)
     -> result<> {
-    static_assert(4 % Flash::program_size == 0, "marks are whole words");
-    std::array<std::byte, 4> const zero{};
-    return hal::wait(s.flash.program(s.header_at() - 16 + 4 * i, zero), t);
+    std::array<std::byte, unit<Flash>> const zero{};
+    return hal::wait(
+      s.flash.program(s.header_at() - 4 * mark_size + mark_size * i, zero), t);
   }
 } // namespace detail
 

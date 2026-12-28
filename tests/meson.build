@@ -40,6 +40,10 @@ endif
 if 'fwupdate' in get_option('middlewares')
     test('fwupdate', executable('fwupdate_test', 'fwupdate_test.cpp',
                                 dependencies: [fwupdate_dep, ut_dep]))
+    # On a flash that programs 32 bytes at once (H7).
+    test('fwupdate_32', executable('fwupdate_test_32', 'fwupdate_test.cpp',
+                                   cpp_args: '-DFLASH_UNIT=32',
+                                   dependencies: [fwupdate_dep, ut_dep]))
     test('fwupdate_tool', find_program('python3'),
          args: files('../fwupdate/tools/fwupdate_tool_test.py'))
 endif

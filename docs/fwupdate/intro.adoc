@@ -37,9 +37,9 @@ stream in frames on two ids). Anything with `send(bytes, t)` and
 
 == Swapping flash banks
 
-A chip that can swap its flash banks (stm32hal: F42x, F43x, F469, F479, F76x and
-F77x with 2 MB) needs no bootloader and no second copy. The image is staged
-in the other bank, runs from there after a reset, and the chip goes back to
+A chip that can swap its flash banks (stm32hal: most dual-bank F4, F7, G0, G4,
+L4, L5, H5 and H7; its README has the list) needs no bootloader and no second
+copy. The image is staged in the other bank, runs from there after a reset, and the chip goes back to
 the old one if the new one doesn't work. Both are linked at 0x08000000.
 
 [source]
@@ -76,11 +76,11 @@ next one, which overwrites it. Write the first image with a programmer, as
 `fwupdate.py bank app.bin bank.bin --kb 1024` makes it: a plain `.bin` runs as
 well, but there is no going back to it.
 
-The payload comes first in the bank and the header is its last 32 bytes. The
-16 bytes before that are four words, erased until used: three for the starts
-on trial and one for confirmed. The largest payload is thus the bank less 48
-bytes. Staging erases the header first. On F7 with the data cache on,
-invalidate it over the other bank before `activate()`.
+The payload comes first in the bank and the header is its last 32 bytes. Before
+that are four marks of 32 bytes, erased until used: three for the starts on trial
+and one for confirmed. The largest payload is thus the bank less 160 bytes.
+Staging erases the header first. With the data cache (F7, H7) or the ICACHE (H5,
+L5) on, invalidate it before `activate()`.
 
 == Image
 

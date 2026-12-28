@@ -42,9 +42,9 @@ def bank(payload: bytes, version: int, size: int) -> bytes:
     """A whole bank: payload, 0xFF, 3 trial marks (unused), confirmed, header."""
     image = pack(payload, version)
     head, payload = image[:32], image[32:]
-    if len(payload) > size - 48:
-        sys.exit(f'{len(payload)} bytes do not fit a bank of {size} (48 for the header)')
-    return payload.ljust(size - 36, b'\xff') + bytes(4) + head
+    if len(payload) > size - 160:
+        sys.exit(f'{len(payload)} bytes do not fit a bank of {size} (160 for the header and marks)')
+    return payload.ljust(size - 64, b'\xff') + bytes(32) + head
 
 
 class Uart:

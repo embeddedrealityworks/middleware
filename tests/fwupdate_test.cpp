@@ -28,6 +28,11 @@ namespace fw  = erworks::fwupdate;
 namespace hal = erworks::hal;
 using bytes   = std::vector<std::byte>;
 
+// Bytes the RAM flash programs at once: tests/meson.build tries 4 and 32.
+#ifndef FLASH_UNIT
+#define FLASH_UNIT 4
+#endif
+
 namespace {
 using namespace hal::units;
 constexpr hal::milliseconds to = 10 * ms;
@@ -43,7 +48,7 @@ struct mem {
 
 struct ram_flash {
   static constexpr std::uint32_t size         = 32 * 1024;
-  static constexpr std::uint32_t program_size = 4;
+  static constexpr std::uint32_t program_size = FLASH_UNIT;
   std::shared_ptr<mem>           m            = std::make_shared<mem>();
 
   [[nodiscard]] auto block_at(std::uint32_t a) const -> hal::flash_block {
@@ -76,6 +81,14 @@ struct ram_flash {
       }
       if (not power()) {
         return std::unexpected(hal::Error::timeout);
+      }
+      // Above a word there is ECC: a unit is programmed once.
+      if (program_size > 4 and
+          std::ranges::any_of(std::span{m->data}.subspan(a, in.size()),
+                              [](auto b) {
+                                return b != std::byte{0xFF};
+                              })) {
+        return std::unexpected(hal::Error::bus);
       }
       for (std::size_t i = 0; i < in.size(); ++i) {
         m->data[a + i] &= in[i];
@@ -222,7 +235,7 @@ struct banks {
   void factory(bytes const &p) {
     auto &d = f.m->data;
     std::ranges::copy(p, d.begin());
-    std::fill_n(d.begin() + half - 36, 4, std::byte{0});
+    std::fill_n(d.begin() + half - 64, 32, std::byte{0});
     std::ranges::copy(fw::encode(header_for(p)), d.begin() + half - 32);
   }
 };
@@ -484,7 +497,7 @@ int main() {
   "banks: not back to data that only looks confirmed"_test = [] {
     auto const p = payload(5000);
     banks      b; // the first image has no header, but data up to the end
-    std::fill_n(b.f.m->data.begin() + banks::half - 48, 48, std::byte{0});
+    std::fill_n(b.f.m->data.begin() + banks::half - 160, 160, std::byte{0});
     expect(b.stage(p) and fw::activate(b.other, b.options).has_value());
     for (int i = 0; i < 6; ++i) {
       expect(b.start() == fw::trial::open);
@@ -525,8 +538,8 @@ int main() {
     expect(fw::start_trial(plain, b.other, b.options).error() ==
            hal::Error::denied);
     expect(fw::confirm(plain).error() == hal::Error::denied);
-    expect(b.stage(payload(banks::half - 48))); // 48 bytes for the trailer
-    expect(not b.stage(payload(banks::half - 44)));
+    expect(b.stage(payload(banks::half - 160))); // the trailer
+    expect(not b.stage(payload(banks::half - 156)));
     expect(b.stage(payload(1000)));
     b.f.m->data[banks::half + 100] ^= std::byte{1};
     expect(fw::activate(b.other, b.options).error() == hal::Error::crc);
